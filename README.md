@@ -9,13 +9,12 @@
 - 是否复用预编译工具链
 - 是否发布到 GitHub Releases
 
-一共四个 workflow：
+一共三个 workflow：
 
 | Workflow | 干什么 | 什么时候用 |
 |---|---|---|
 | **RTL9617C ONU Builder** | 编固件，产物上传 Artifact；可选发布 Release | 平时编 PT1500 固件 |
 | **Toolchain Builder** | 只编工具链，结果按源码分别缓存 | 上游升了 GCC / 改了 `toolchain/`，或想提前准备工具链 |
-| **Update Checker** | 每 6 小时检查三份上游新提交并提醒（不自动构建） | 自动巡检或手动检查 |
 | **Validate builder files** | 检查 workflow YAML、脚本语法和机型映射 | push / PR 时自动跑 |
 
 ---
@@ -85,7 +84,6 @@
 |---|---|
 | `.github/workflows/openwrt-builder.yml` | 固件构建 |
 | `.github/workflows/toolchain-builder.yml` | 工具链构建 |
-| `.github/workflows/update-checker.yml` | 三份上游提交巡检 |
 | `.github/workflows/validate.yml` | YAML / 脚本 / 机型映射检查 |
 | `.github/scripts/resolve-build.sh` | 解析 source/branch/model，并核对上游是否支持该机型 |
 | `.github/scripts/toolchain-fingerprint.sh` | 工具链指纹 |
