@@ -1,0 +1,47 @@
+name: Validate builder files
+
+on:
+  push:
+    branches:
+      - main
+      - 'cursor/**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # Fetch by branch name. SHA fetches can fail on a newly created repo
+          # with "couldn't find remote ref <sha>".
+          ref: ${{ github.head_ref || github.ref_name }}
+          fetch-depth: 1
+
+      - name: Install validation tools
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-yaml git
+
+      - name: Clone upstream device definitions
+        run: |
+          mkdir -p /tmp/src
+          clone_sparse() {
+            local url="$1" branch="$2" dest="$3"
+            rm -rf "$dest"
+            git clone --depth 1 --filter=blob:none --sparse --branch "$branch" "$url" "$dest"
+            git -C "$dest" sparse-checkout set target/linux/taurus target/linux/rtl9617c
+          }
+          clone_sparse https://github.com/lyq1996/rtl9617c-openwrt refactor /tmp/src/lyq
+          clone_sparse https://github.com/crysister/rtl9617c-immortalwrt master /tmp/src/crysister
+          clone_sparse https://github.com/OpenONU/OpenONU main /tmp/src/openonu
+
+      - name: Validate YAML, shell scripts, and model mapping
+        env:
+          VALIDATE_REQUIRE_TREES: '1'
+        run: |
+          bash .github/scripts/validate-local.sh

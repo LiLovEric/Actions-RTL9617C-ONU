@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Local / CI checks that do not compile firmware.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+
+fail=0
+note() { printf '== %s\n' "$*"; }
+bad() { printf 'FAIL: %s\n' "$*"; fail=1; }
+
+note "shell syntax"
+while IFS= read -r -d '' f; do
+  if ! bash -n "$f"; then
+    bad "bash -n $f"
+  else
+    echo "  ok  $f"
+  fi
+done < <(find . -path './.git' -prune -o -type f \( -name '*.sh' -o -path './diy-part*.sh' \) -print0)
+
+note "python yaml parse"
+python3 - <<'PY'
+import pathlib, sys
+try:
+    import yaml
+except ImportError:
+    sys.stderr.write("PyYAML is required\n")
+    sys.exit(1)
+
+files = list(pathlib.Path(".github").rglob("*.yml")) + list(pathlib.Path(".github").rglob("*.yaml"))
+if not files:
+    sys.stderr.write("no workflow yaml found\n")
+    sys.exit(1)
+for p in files:
+    with p.open() as fh:
+        data = yaml.safe_load(fh)
+    if not isinstance(data, dict):
+        sys.stderr.write(f"{p} did not parse to a mapping\n")
+        sys.exit(1)
+    print(f"  ok  {p}")
+PY
+
+note "workflow_dispatch inputs"
+python3 - <<'PY'
+import pathlib, sys, yaml
+wf = yaml.safe_load(pathlib.Path(".github/workflows/openwrt-builder.yml").read_text())
+# PyYAML maps the GitHub key `on` to boolean True.
+trigger = wf.get("on", wf.get(True))
+inputs = trigger["workflow_dispatch"]["inputs"]
+needed = {
+    "source": {
+        "lyq1996/rtl9617c-openwrt",
+        "crysister/rtl9617c-immortalwrt",
+        "OpenONU/OpenONU",
+    },
+    "model": {"PT1500-H10", "PT1500-H01", "all"},
+    "reuse_toolchain": {"true", "false"},
+    "upload_release": {"true", "false"},
+}
+for key, expected in needed.items():
+    if key not in inputs:
+        sys.stderr.write(f"missing input {key}\n")
+        sys.exit(1)
+    options = set(inputs[key].get("options") or [])
+    if options != expected:
+        sys.stderr.write(f"{key} options {sorted(options)} != {sorted(expected)}\n")
+        sys.exit(1)
+    print(f"  ok  input {key}: {sorted(options)}")
+PY
+
+note "resolve-build plan"
+for src in lyq1996/rtl9617c-openwrt crysister/rtl9617c-immortalwrt OpenONU/OpenONU; do
+  for model in PT1500-H10 PT1500-H01 all; do
+    out=$(bash .github/scripts/resolve-build.sh plan "$src" auto "$model")
+    echo "$out" | grep -q "^SOURCE=${src}$" || bad "plan source $src"
+    echo "$out" | grep -q "^MODEL=" || bad "plan model $model"
+  done
+done
+if bash .github/scripts/resolve-build.sh plan "not-a-source" auto PT1500-H10 >/tmp/plan-bad.out 2>/tmp/plan-bad.err; then
+  bad "unknown source should fail"
+else
+  echo "  ok  unknown source rejected"
+fi
+if bash .github/scripts/resolve-build.sh plan lyq1996/rtl9617c-openwrt auto TYFZA1 >/tmp/plan-bad.out 2>/tmp/plan-bad.err; then
+  bad "unsupported model should fail"
+else
+  echo "  ok  unsupported model rejected"
+fi
+
+note "resolve-build verify against cloned trees if present"
+verify_tree() {
+  local dir="$1" label="$2"
+  if [ ! -d "$dir/target/linux" ]; then
+    if [ "${VALIDATE_REQUIRE_TREES:-0}" = "1" ]; then
+      bad "$label tree missing at $dir"
+      return 0
+    fi
+    echo "  skip $label (tree not cloned at $dir)"
+    return 0
+  fi
+  bash .github/scripts/resolve-build.sh verify "$dir" PT1500-H10 >/tmp/verify.out
+  grep -q "youhua_pt1500_h10_2p5g" /tmp/verify.out || bad "$label H10 mapping"
+  bash .github/scripts/resolve-build.sh verify "$dir" PT1500-H01 >/tmp/verify.out
+  grep -q "youhua_pt1500_h01_2p5g" /tmp/verify.out || bad "$label H01 mapping"
+  bash .github/scripts/resolve-build.sh verify "$dir" all >/tmp/verify.out
+  echo "  ok  $label supports PT1500-H10 and PT1500-H01"
+}
+
+verify_tree /tmp/src/lyq "lyq1996"
+verify_tree /tmp/src/crysister "crysister"
+verify_tree /tmp/src/openonu "OpenONU"
+
+# Negative test: a tree with no PT1500 profiles must fail clearly.
+fake=$(mktemp -d)
+mkdir -p "$fake/target/linux/taurus/image" "$fake/target/linux/taurus/generic" "$fake/target/linux/taurus/dts"
+cat > "$fake/target/linux/taurus/image/Makefile" <<'EOF'
+define Device/tianyi_tyfza1_2p5g
+  DEVICE_MODEL := TYFZA1
+endef
+EOF
+if bash .github/scripts/resolve-build.sh verify "$fake" PT1500-H01 >/tmp/verify-miss.out 2>/tmp/verify-miss.err; then
+  bad "missing PT1500-H01 should fail"
+else
+  grep -q "不支持机型 PT1500-H01" /tmp/verify-miss.err || bad "missing model error text"
+  echo "  ok  missing model fails clearly"
+fi
+rm -rf "$fake"
+
+note "required files"
+for f in \
+  README.md LICENSE \
+  configs/rtl9617c.config configs/lyq1996.config configs/crysister.config configs/openonu.config \
+  diy-part1.sh diy-part2.sh files/www/iptv.m3u8 \
+  .github/workflows/openwrt-builder.yml \
+  .github/workflows/toolchain-builder.yml \
+  .github/workflows/update-checker.yml
+do
+  [ -e "$f" ] || bad "missing $f"
+done
+
+if [ "$fail" -ne 0 ]; then
+  echo "validation failed"
+  exit 1
+fi
+echo "validation passed"
