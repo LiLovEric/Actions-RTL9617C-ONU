@@ -69,8 +69,9 @@
 三份源码共用同一套自定义入口：
 
 - `diy-part1.sh`：feeds 更新前拉取 OpenClash、AdGuard Home Lite、Honk
-- `diy-part2.sh`：配置加载后设置时区，并校验 IPTV 列表
 - `configs/plugins.config`：三份源码共用的插件开关和 Honk 所需内核 BTF
+
+刷机后可在系统里调整默认时区。`files/www/iptv.m3u8` 会打进固件；构建 workflow 在配置加载后校验该列表。
 
 公共包写在 `configs/rtl9617c.config`（LuCI、PON / PE / QoS v2、转发卸载）。目标平台符号由 workflow 按源码树写入：lyq1996 / crysister 使用 `CONFIG_TARGET_taurus`，OpenONU 使用 `CONFIG_TARGET_rtl9617c`。源码 overlay 只保留主题和平台差异。OpenONU 上游默认还会打开一批自带 LuCI 应用；本仓库在 `configs/openonu.config` 里全部关掉，只保留公共硬件 LuCI 和下面三套模板插件。
 
@@ -101,8 +102,8 @@ OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。
 | `configs/rtl9617c.config` | 公共基准配置 |
 | `configs/plugins.config` | 三份源码共用的 OpenClash / Honk / AdGuard Home Lite |
 | `configs/*.config` | 按源码叠加的主题和平台差异；OpenONU overlay 同时关闭上游额外 LuCI 应用 |
-| `diy-part1.sh` / `diy-part2.sh` | feeds 前拉插件；配置后设时区并校验 IPTV 列表 |
-| `files/www/iptv.m3u8` | 打进固件的 IPTV 列表 |
+| `diy-part1.sh` | feeds 前拉取 OpenClash / Honk / AdGuard Home Lite |
+| `files/www/iptv.m3u8` | 打进固件的 IPTV 列表；构建时由 workflow 校验 |
 
 ---
 
