@@ -230,6 +230,7 @@ jobs:
         SUBTARGET: ${{ steps.verify.outputs.SUBTARGET }}
         PROFILE: ${{ steps.verify.outputs.PROFILE }}
         RESOLVED_PROFILES: ${{ steps.verify.outputs.RESOLVED_PROFILES }}
+        CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
       run: |
         cd openwrt
         # 清掉所有可能残留的 target / device 选择，再按本次核对结果写入。
@@ -327,6 +328,17 @@ jobs:
 
         echo "✅ MULTI_PROFILE=y / PER_DEVICE_ROOTFS=y / 命中 ${RESOLVED_PROFILES}"
 
+        # defconfig can revive DEFAULT packages. Re-apply overlay / plugin
+        # disables so OpenONU extra LuCI apps stay off.
+        if [ "$CONFIG_NAME" = "auto" ]; then
+          if [ -n "$CONFIG_OVERLAY" ] && [ -e "$GITHUB_WORKSPACE/$CONFIG_OVERLAY" ]; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" .config "$GITHUB_WORKSPACE/$CONFIG_OVERLAY"
+          fi
+          if [ -e "$GITHUB_WORKSPACE/configs/plugins.config" ]; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" .config "$GITHUB_WORKSPACE/configs/plugins.config"
+          fi
+        fi
+
     - name: 校验关键包
       env:
         SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
@@ -357,7 +369,7 @@ jobs:
           case "$p" in
             \!*)
               q="${p#!}"
-              if grep -q "^CONFIG_PACKAGE_${q}=y" .config; then
+              if grep -q "^CONFIG_PACKAGE_${q}=y" .config || grep -q "^CONFIG_PACKAGE_${q}=m" .config; then
                 echo "::error::${q} 不应启用（清单里带 ! 前缀）"
                 BAD="$BAD $q"
               fi

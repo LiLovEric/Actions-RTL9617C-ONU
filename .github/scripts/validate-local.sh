@@ -193,8 +193,47 @@ for overlay in configs/lyq1996.config configs/crysister.config configs/openonu.c
   done
   grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" "$cfg" || bad "$(basename "$overlay") merge missing BTF"
 done
+
+note "OpenONU extra LuCI apps stay disabled"
+openonu_cfg="$tmpdir/openonu-trim.config"
+cat configs/rtl9617c.config > "$openonu_cfg"
+bash .github/scripts/merge-config.sh "$openonu_cfg" configs/openonu.config configs/plugins.config configs/release.config
+for pkg in luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
+           luci-app-openclash luci-app-adguardhome-lite luci-app-honk luci; do
+  grep -q "^CONFIG_PACKAGE_${pkg}=y" "$openonu_cfg" || bad "OpenONU merge missing kept package $pkg"
+done
+banned_count=0
+while IFS= read -r raw; do
+  pkg="${raw%%#*}"
+  pkg="$(echo "$pkg" | tr -d ' \t\r')"
+  [ -z "$pkg" ] && continue
+  case "$pkg" in
+    !*)
+      q="${pkg#!}"
+      banned_count=$((banned_count + 1))
+      if grep -q "^CONFIG_PACKAGE_${q}=y" "$openonu_cfg" || grep -q "^CONFIG_PACKAGE_${q}=m" "$openonu_cfg"; then
+        bad "OpenONU merge still enables $q"
+      fi
+      grep -q "^# CONFIG_PACKAGE_${q} is not set" "$openonu_cfg" || bad "OpenONU merge does not disable $q"
+      ;;
+  esac
+done < .github/required-packages-openonu.txt
+[ "$banned_count" -gt 0 ] || bad "OpenONU required-packages list has no banned LuCI apps"
+if grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-iptv-v2=y" configs/openonu.config; then
+  bad "openonu.config still enables luci-app-rtl9617c-iptv-v2"
+fi
+# merge-config must honor disable lines from overlays
+probe="$tmpdir/merge-probe.config"
+printf 'CONFIG_PACKAGE_luci-app-upnp=y\n' > "$probe"
+printf '# CONFIG_PACKAGE_luci-app-upnp is not set\n' > "$tmpdir/disable-upnp.config"
+bash .github/scripts/merge-config.sh "$probe" "$tmpdir/disable-upnp.config"
+grep -q "^# CONFIG_PACKAGE_luci-app-upnp is not set" "$probe" || bad "merge-config did not apply disable lines"
+if grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" "$probe"; then
+  bad "merge-config left luci-app-upnp enabled after disable"
+fi
 rm -rf "$tmpdir"
 echo "  ok  all three overlays inherit the shared plugin set"
+echo "  ok  OpenONU extra LuCI apps are disabled; hardware and template apps stay on"
 
 if [ "${VALIDATE_PLUGIN_SOURCES:-0}" = "1" ]; then
   note "plugin source layout"
