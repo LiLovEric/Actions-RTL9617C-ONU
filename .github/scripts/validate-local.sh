@@ -151,6 +151,26 @@ grep -q "vernesong/OpenClash" diy-part1.sh || bad "diy-part1.sh missing OpenClas
 grep -q "luci-app-adguardhome-lite" diy-part1.sh || bad "diy-part1.sh missing AdGuard Home Lite"
 grep -q "configs/plugins.config" .github/workflows/openwrt-builder.yml || bad "firmware workflow does not merge plugins.config"
 
+note "IPTV playlist packaging without diy-part2.sh"
+[ ! -e diy-part2.sh ] || bad "diy-part2.sh should be removed"
+for f in README.md diy-part1.sh \
+         .github/workflows/openwrt-builder.yml \
+         .github/workflows/toolchain-builder.yml \
+         .github/workflows/validate.yml; do
+  if grep -q -e 'diy-part2' -e 'DIY_P2_SH' "$f"; then
+    bad "$f still references diy-part2.sh"
+  fi
+done
+grep -q 'files/www/iptv.m3u8' .github/workflows/openwrt-builder.yml || bad "firmware workflow does not check files/www/iptv.m3u8"
+grep -q '#EXTM3U' .github/workflows/openwrt-builder.yml || bad "firmware workflow does not validate the IPTV playlist header"
+grep -q 'mv files openwrt/files' .github/workflows/openwrt-builder.yml || bad "firmware workflow no longer packages files/ into the firmware"
+if grep -q 'config_generate' .github/workflows/openwrt-builder.yml \
+   || grep -q 'option timezone' .github/workflows/openwrt-builder.yml; then
+  bad "firmware workflow still rewrites the default timezone"
+fi
+head -n 1 files/www/iptv.m3u8 | grep -q '^#EXTM3U' || bad "files/www/iptv.m3u8 is missing the #EXTM3U header"
+echo "  ok  IPTV playlist stays packaged; workflow checks it; diy-part2.sh is gone"
+
 python3 - <<'PY'
 import pathlib, sys
 needed = {
@@ -257,7 +277,7 @@ for f in \
   README.md LICENSE \
   configs/rtl9617c.config configs/plugins.config \
   configs/lyq1996.config configs/crysister.config configs/openonu.config \
-  diy-part1.sh diy-part2.sh files/www/iptv.m3u8 \
+  diy-part1.sh files/www/iptv.m3u8 \
   .github/workflows/openwrt-builder.yml \
   .github/workflows/toolchain-builder.yml
 do

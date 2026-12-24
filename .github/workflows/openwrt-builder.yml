@@ -75,7 +75,6 @@ env:
   UPLOAD_RELEASE: ${{ github.event.inputs.upload_release || 'true' }}
   REUSE_TOOLCHAIN: ${{ github.event.inputs.reuse_toolchain || 'true' }}
   DIY_P1_SH: diy-part1.sh
-  DIY_P2_SH: diy-part2.sh
   TZ: Asia/Shanghai
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -220,9 +219,20 @@ jobs:
         fi
 
         [ -e files ] && mv files openwrt/files
-        chmod +x "$DIY_P2_SH"
-        cd openwrt
-        "$GITHUB_WORKSPACE/$DIY_P2_SH"
+
+    - name: 校验 IPTV 列表
+      run: |
+        IPTV="openwrt/files/www/iptv.m3u8"
+        if [ -f "$IPTV" ]; then
+          if head -n 1 "$IPTV" | grep -q '^#EXTM3U'; then
+            echo "✅ IPTV 列表已带入: /www/iptv.m3u8 ($(grep -c '^#EXTINF' "$IPTV") 个频道, $(wc -c < "$IPTV") 字节)"
+          else
+            echo "::error::$IPTV 首行不是 #EXTM3U，文件可能损坏"
+            exit 1
+          fi
+        else
+          echo "::warning::files/www/iptv.m3u8 不存在，固件将不含 IPTV 列表"
+        fi
 
     - name: 强制目标平台与机型
       env:
