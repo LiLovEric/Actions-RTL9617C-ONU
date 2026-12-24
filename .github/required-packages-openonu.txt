@@ -1,13 +1,14 @@
-# OpenONU/OpenONU — keep the size-safe RTL9617C set
+# OpenONU/OpenONU — same template plugins as the other two sources
 rtl9617c-pon-control
 rtl9617c-pe-offload
 luci-app-rtl9617c-pon
 luci-app-rtl9617c-pe
 luci-theme-openonu
+luci-app-openclash
+luci-app-adguardhome-lite
+honk
+luci-app-honk
 kmod-nf-flow
 kmod-nft-offload
 kmod-tcp-bbr
-!luci-app-openclash
-!honk
-!luci-app-honk
 !luci-app-rtl9617c-qos

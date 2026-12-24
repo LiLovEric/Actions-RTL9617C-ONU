@@ -41,7 +41,7 @@ plan() {
 	model="${3:-}"
 
 	local repo_url="" default_branch="" source_id="" config_overlay=""
-	local add_plugins="true" kernel_hint=""
+	local kernel_hint=""
 
 	case "$source" in
 		lyq1996/rtl9617c-openwrt)
@@ -63,10 +63,6 @@ plan() {
 			default_branch="main"
 			source_id="openonu"
 			config_overlay="configs/openonu.config"
-			# OpenONU RTL9617C images must stay inside the U-Boot 48 MiB window
-			# and keep the kernel Image under 16 MiB. Heavy extras such as
-			# OpenClash / Honk / kernel BTF are therefore not applied.
-			add_plugins="false"
 			kernel_hint="7.4"
 			;;
 		*)
@@ -103,7 +99,6 @@ plan() {
 	emit MODEL "$model"
 	emit PROFILES "$profiles"
 	emit CONFIG_OVERLAY "$config_overlay"
-	emit ADD_TEMPLATE_PLUGINS "$add_plugins"
 	emit KERNEL_HINT "$kernel_hint"
 }
 

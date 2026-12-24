@@ -1,6 +1,10 @@
-# Default checklist used only if a source-specific list is missing.
+# Shared checklist used when a source-specific list is missing.
 rtl9617c-pon-control
 rtl9617c-pe-offload
 luci-app-rtl9617c-pon
 luci-app-rtl9617c-pe
+luci-app-openclash
+luci-app-adguardhome-lite
+honk
+luci-app-honk
 !luci-app-rtl9617c-qos
