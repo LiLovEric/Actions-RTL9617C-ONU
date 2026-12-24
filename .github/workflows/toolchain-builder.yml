@@ -1,0 +1,296 @@
+#
+# 单独编译工具链（不编固件）
+#
+# 与固件构建共用 .github/scripts/toolchain-fingerprint.sh，并在指纹前加上
+# 源码短名，避免三份上游的工具链缓存互相覆盖。
+#
+name: Toolchain Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: '编译源码仓库'
+        required: true
+        default: 'lyq1996/rtl9617c-openwrt'
+        type: choice
+        options:
+          - lyq1996/rtl9617c-openwrt
+          - crysister/rtl9617c-immortalwrt
+          - OpenONU/OpenONU
+      branch:
+        description: '源码分支（auto=按 source 自动匹配：lyq1996→refactor，crysister→master，OpenONU→main）'
+        required: false
+        default: 'auto'
+      force_rebuild:
+        description: '强制重编（忽略已有缓存）'
+        required: true
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  SOURCE: ${{ github.event.inputs.source || 'lyq1996/rtl9617c-openwrt' }}
+  INPUT_BRANCH: ${{ github.event.inputs.branch || 'auto' }}
+  FORCE_REBUILD: ${{ github.event.inputs.force_rebuild || 'false' }}
+  TZ: Asia/Shanghai
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  toolchain:
+    name: 编译工具链
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.head_ref || github.ref_name }}
+        fetch-depth: 1
+
+    - name: 解析源码
+      id: plan
+      run: |
+        bash "$GITHUB_WORKSPACE/.github/scripts/resolve-build.sh" plan \
+          "$SOURCE" "$INPUT_BRANCH" "PT1500-H10"
+
+    - name: 参数自检
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        REPO_URL: ${{ steps.plan.outputs.REPO_URL }}
+        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
+      run: |
+        echo "=========================================="
+        echo "工具链编译参数"
+        echo "=========================================="
+        echo "源码    : ${REPO_URL} (${REPO_BRANCH})"
+        echo "强制重编: ${FORCE_REBUILD}"
+        echo "当前分支: ${GITHUB_REF_NAME}"
+        echo "Runner  : $(lsb_release -ds 2>/dev/null || echo unknown)"
+        echo "=========================================="
+        if [ ! -e "configs/rtl9617c.config" ]; then
+          echo "::error::找不到 configs/rtl9617c.config —— 无法确定基准配置"
+          exit 1
+        fi
+
+        DEFAULT_BRANCH=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+          -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/${GITHUB_REPOSITORY}" | jq -r '.default_branch // "main"')
+        echo "默认分支: ${DEFAULT_BRANCH}"
+        if [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
+          echo "::warning::当前分支不是默认分支 —— cache 只对 ${GITHUB_REF_NAME} 可见，其他分支（含 ${DEFAULT_BRANCH}）用不上。想让大家共用，请在 ${DEFAULT_BRANCH} 上跑。"
+        fi
+
+    - name: 编译环境准备
+      uses: ./.github/actions/build-env
+      with:
+        tz: ${{ env.TZ }}
+
+    - name: Clone source code
+      working-directory: /workdir
+      env:
+        REPO_URL: ${{ steps.plan.outputs.REPO_URL }}
+        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
+      run: |
+        git clone --single-branch -b "$REPO_BRANCH" "$REPO_URL" openwrt
+        cd openwrt
+        echo "上游提交: $(git rev-parse --short HEAD)"
+        git log -1 --pretty=format:'  日期: %ci%n  标题: %s%n'
+
+    - name: 核对源码目标
+      id: verify
+      run: |
+        bash "$GITHUB_WORKSPACE/.github/scripts/resolve-build.sh" verify \
+          /workdir/openwrt "PT1500-H10"
+
+    - name: Load feeds
+      env:
+        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+      run: |
+        cd /workdir/openwrt
+        ./scripts/feeds update -a
+        if [ "$SOURCE_ID" = "openonu" ] && [ -f scripts/patch-feeds.py ]; then
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+        fi
+        if [ -f feeds/rtl9617c/.gitmodules ]; then
+          (cd feeds/rtl9617c && git submodule update --init --recursive)
+        fi
+        ./scripts/feeds install -a
+        if [ -d feeds/rtl9617c ]; then
+          ./scripts/feeds install -a -f -p rtl9617c
+        fi
+
+    - name: 载入基准配置
+      env:
+        TARGET: ${{ steps.verify.outputs.TARGET }}
+        SUBTARGET: ${{ steps.verify.outputs.SUBTARGET }}
+        CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
+      run: |
+        cd /workdir/openwrt
+        cat "$GITHUB_WORKSPACE/configs/rtl9617c.config" > .config
+        if [ -n "$CONFIG_OVERLAY" ] && [ -e "$GITHUB_WORKSPACE/$CONFIG_OVERLAY" ]; then
+          bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" .config "$GITHUB_WORKSPACE/$CONFIG_OVERLAY"
+        fi
+        {
+          echo "CONFIG_TARGET_${TARGET}=y"
+          echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
+          echo "CONFIG_TARGET_MULTI_PROFILE=y"
+          echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+          echo "CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_youhua_pt1500_h10_2p5g=y"
+        } >> .config
+        echo "✅ 已载入基准配置并锁定 ${TARGET}/${SUBTARGET}"
+        make defconfig
+        echo "--- 工具链参数 ---"
+        grep -E "^CONFIG_(GCC_VERSION|BINUTILS_VERSION|LIBC|TARGET_SUFFIX|ARCH|CPU_TYPE)=" .config
+
+    - name: 计算工具链指纹
+      id: tc
+      env:
+        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+      run: |
+        bash "$GITHUB_WORKSPACE/.github/scripts/toolchain-fingerprint.sh" /workdir/openwrt
+        FP=$(bash "$GITHUB_WORKSPACE/.github/scripts/toolchain-fingerprint.sh" /workdir/openwrt | awk -F= '/^指纹=/{print $2}')
+        echo "fingerprint=${SOURCE_ID}-${FP}" >> "$GITHUB_OUTPUT"
+
+    - name: 检查是否已有缓存
+      id: check
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        KEY="toolchain-v3-${{ steps.tc.outputs.fingerprint }}"
+        echo "要查的 key: $KEY"
+
+        if [ "$FORCE_REBUILD" = "true" ]; then
+          echo "::notice::已选择强制重编，跳过缓存检查"
+          echo "need_build=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        CNT=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/caches?key=${KEY}&per_page=100" \
+              | jq -r --arg k "$KEY" '[.actions_caches[]? | select(.key == $k)] | length')
+
+        if [ "${CNT:-0}" -gt 0 ]; then
+          echo "::notice::缓存已存在（$KEY），无需重编。要强制重编请把 force_rebuild 选成 true"
+          echo "need_build=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "::notice::没有找到缓存，开始编译工具链"
+          echo "need_build=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: 恢复工具链缓存
+      id: restore
+      uses: actions/cache/restore@v5
+      with:
+        path: |
+          /workdir/openwrt/staging_dir/host
+          /workdir/openwrt/staging_dir/toolchain-*
+          /workdir/openwrt/build_dir/toolchain-*
+          /workdir/openwrt/build_dir/host
+        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
+        restore-keys: |
+          toolchain-v2-${{ steps.tc.outputs.fingerprint }}
+          toolchain-${{ steps.tc.outputs.fingerprint }}
+
+    - name: 修正缓存时间戳
+      if: steps.restore.outputs.cache-matched-key != ''
+      run: |
+        cd /workdir/openwrt
+        DIRS="staging_dir/host build_dir/host"
+        for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
+
+        FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
+        echo "戳记统一推到: ${FUT}"
+
+        find $DIRS -type f ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' \
+          ! -name '.prepared*' ! -name '.installed*' -exec touch -h {} + 2>/dev/null || true
+
+        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
+             -o -name '.prepared*' -o -name '.installed*' \) \
+          -exec touch -h -d "$FUT" {} + 2>/dev/null || true
+
+        for f in staging_dir/.prepared staging_dir/host/.prepared; do
+          if [ -e "$f" ]; then
+            touch -h -d "$FUT" "$f"
+            echo "✅ 已推到未来: $f"
+          else
+            echo "::warning::$f 不存在（tools 大概没编完过）"
+          fi
+        done
+
+    - name: 编译工具链
+      id: build
+      if: steps.check.outputs.need_build == 'true'
+      env:
+        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+      run: |
+        cd /workdir/openwrt
+        echo "开始编译 tools/ + toolchain/（$(nproc) 线程）"
+        START=$(date +%s)
+        MAKE_ENV=(env)
+        if [ "$SOURCE_ID" = "openonu" ]; then
+          MAKE_ENV=(env -u CI -u GITHUB_ACTIONS)
+        fi
+        "${MAKE_ENV[@]}" make -j"$(nproc)" toolchain/compile \
+          || "${MAKE_ENV[@]}" make -j1 toolchain/compile \
+          || "${MAKE_ENV[@]}" make -j1 V=s toolchain/compile
+        END=$(date +%s)
+        echo "编译耗时: $(( END - START )) 秒"
+        echo "elapsed=$(( END - START ))" >> "$GITHUB_OUTPUT"
+
+        STAMP=$(ls staging_dir/toolchain-*/stamp/.gcc_final_installed 2>/dev/null || true)
+        if [ -z "$STAMP" ]; then
+          echo "::error::没找到 .gcc_final_installed，工具链可能没编完整，不保存缓存"
+          exit 1
+        fi
+        echo "✅ 完成戳: $STAMP"
+
+    - name: 保存工具链缓存
+      id: save
+      if: >-
+        success()
+        && steps.build.outcome != 'failure'
+        && (steps.build.outcome == 'success' || steps.restore.outputs.cache-hit == 'true')
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          /workdir/openwrt/staging_dir/host
+          /workdir/openwrt/staging_dir/toolchain-*
+          /workdir/openwrt/build_dir/toolchain-*
+          /workdir/openwrt/build_dir/host
+        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
+
+    - name: 结果汇总
+      if: always()
+      run: |
+        {
+          echo "## 工具链编译结果"
+          echo ""
+          echo "| 项目 | 值 |"
+          echo "|---|---|"
+          echo "| 指纹 | \`${{ steps.tc.outputs.fingerprint }}\` |"
+          echo "| 源码 | \`${SOURCE}\` |"
+          if [ "${{ steps.check.outputs.need_build }}" = "true" ]; then
+            echo "| 是否重新编译 | 是 |"
+            echo "| 编译耗时 | ${{ steps.build.outputs.elapsed }} 秒 |"
+          else
+            echo "| 是否重新编译 | 否（缓存已存在） |"
+          fi
+          if [ "${{ steps.save.outcome }}" = "success" ]; then
+            echo "| 缓存 | 本次已写入 \`${{ steps.tc.outputs.fingerprint }}\` |"
+          elif [ "${{ steps.save.outcome }}" = "skipped" ]; then
+            echo "| 缓存 | 被跳过（见 build 步骤结果） |"
+          else
+            echo "| 缓存 | 保存失败：${{ steps.save.outcome }} |"
+          fi
+          echo ""
+          echo "> 固件构建会在 \`reuse_toolchain=true\` 时自动命中这个缓存。"
+        } >> "$GITHUB_STEP_SUMMARY"

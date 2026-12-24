@@ -1,0 +1,139 @@
+#!/bin/bash
+#
+# diy-part1.sh — 在 feeds update 之前运行，cwd = openwrt 根目录
+#
+# ADD_TEMPLATE_PLUGINS=true  时拉取模板插件：OpenClash / AdGuard Home Lite / Honk
+# ADD_TEMPLATE_PLUGINS=false 时跳过（OpenONU 需要给 U-Boot 窗口留体积）
+#
+
+set -o pipefail
+
+echo "=========================================="
+echo "拉取可选插件 (diy-part1.sh - RTL9617C ONU)"
+echo "=========================================="
+
+# 修复部分上游 image/Makefile 里的 conntrack-tools 包名
+for IMG_MK in target/linux/taurus/image/Makefile target/linux/rtl9617c/image/Makefile; do
+  if [ -f "$IMG_MK" ] && grep -qw 'conntrack-tools' "$IMG_MK"; then
+    sed -i 's/\bconntrack-tools\b/conntrack/g' "$IMG_MK"
+    echo "✅ 已修正 $IMG_MK 中的 conntrack-tools -> conntrack"
+  fi
+done
+
+ADD_TEMPLATE_PLUGINS="${ADD_TEMPLATE_PLUGINS:-true}"
+if [ "$ADD_TEMPLATE_PLUGINS" != "true" ]; then
+  echo "当前源码关闭模板附加插件，跳过 OpenClash / AdGuard Home Lite / Honk"
+  echo "=========================================="
+  echo "diy-part1.sh 完成"
+  echo "=========================================="
+  exit 0
+fi
+
+PKG_DIR="package/custom"
+mkdir -p "$PKG_DIR"
+
+clone() {  # clone <url> <dir> [branch]
+  local url="$1" dir="$2" br="$3"
+  [ -d "$dir" ] && { echo "已存在，跳过: $dir"; return 0; }
+  echo "--- git clone $url -> $dir ---"
+  if [ -n "$br" ]; then
+    git clone --depth 1 -b "$br" "$url" "$dir" 2>&1 | tail -3
+  else
+    git clone --depth 1 "$url" "$dir" 2>&1 | tail -3
+  fi
+  if [ -d "$dir" ]; then
+    echo "✅ 克隆成功: $dir"
+    return 0
+  fi
+  echo "::error::克隆失败: $url"
+  return 1
+}
+
+ADD_OPENCLASH=true
+ADD_ADGUARDHOME_LITE=true
+ADD_HONK=true
+
+if [ "$ADD_HONK" = "true" ]; then
+  if clone https://github.com/kenzok8/openwrt-honk "$PKG_DIR/openwrt-honk" main; then
+    rm -rf "$PKG_DIR/honk" "$PKG_DIR/luci-app-honk"
+    mv "$PKG_DIR/openwrt-honk/honk" "$PKG_DIR/honk"
+    mv "$PKG_DIR/openwrt-honk/luci-app-honk" "$PKG_DIR/luci-app-honk"
+    rm -rf "$PKG_DIR/openwrt-honk"
+    if [ ! -f "$PKG_DIR/honk/Makefile" ] || [ ! -f "$PKG_DIR/luci-app-honk/Makefile" ]; then
+      echo "::error::honk 或 luci-app-honk 的 Makefile 不存在"
+      exit 1
+    fi
+    echo "✅ 已就绪: honk + luci-app-honk"
+  else
+    echo "::error::openwrt-honk 拉取失败"
+    exit 1
+  fi
+
+  if clone https://github.com/kenzok8/small "$PKG_DIR/small-tmp" master; then
+    if [ -d "$PKG_DIR/small-tmp/v2ray-geodata" ]; then
+      rm -rf "$PKG_DIR/v2ray-geodata"
+      mv "$PKG_DIR/small-tmp/v2ray-geodata" "$PKG_DIR/v2ray-geodata"
+      echo "✅ 已就绪: v2ray-geodata"
+    else
+      echo "::warning::small 里未找到 v2ray-geodata，请确认目录名"
+      ls "$PKG_DIR/small-tmp" | head -30
+    fi
+    rm -rf "$PKG_DIR/small-tmp"
+  else
+    echo "::error::kenzok8/small 拉取失败（geo 数据）"
+    exit 1
+  fi
+fi
+
+if [ "$ADD_OPENCLASH" = "true" ]; then
+  echo "::warning::OpenClash 依赖 bash/ruby/ruby-yaml 等，编译时间会明显变长"
+  if clone https://github.com/vernesong/OpenClash "$PKG_DIR/OpenClash" master; then
+    rm -rf "$PKG_DIR/luci-app-openclash"
+    mv "$PKG_DIR/OpenClash/luci-app-openclash" "$PKG_DIR/luci-app-openclash"
+    rm -rf "$PKG_DIR/OpenClash"
+    if [ ! -f "$PKG_DIR/luci-app-openclash/Makefile" ]; then
+      echo "::error::luci-app-openclash/Makefile 不存在"
+      exit 1
+    fi
+    echo "✅ 已就绪: luci-app-openclash"
+  else
+    echo "::error::OpenClash 拉取失败"
+    exit 1
+  fi
+fi
+
+if [ "$ADD_ADGUARDHOME_LITE" = "true" ]; then
+  AGH_TMP="$(mktemp -d)/agh-lite"
+  if clone https://github.com/Ozero-top/luci-app-adguardhome-lite "$AGH_TMP" main \
+     && [ -f "$AGH_TMP/src/luci-app-adguardhome-lite/Makefile" ]; then
+    rm -rf "$PKG_DIR/luci-app-adguardhome-lite"
+    cp -r "$AGH_TMP/src/luci-app-adguardhome-lite" "$PKG_DIR/luci-app-adguardhome-lite"
+    if [ -f "$AGH_TMP/src/luci-app-adguardhome-lite/VERSION" ]; then
+      cp -f "$AGH_TMP/src/luci-app-adguardhome-lite/VERSION" \
+            "$PKG_DIR/luci-app-adguardhome-lite/VERSION"
+    fi
+    echo "✅ 已就绪: luci-app-adguardhome-lite"
+  else
+    echo "::error::luci-app-adguardhome-lite 拉取失败或目录结构变化"
+    rm -rf "$AGH_TMP"
+    exit 1
+  fi
+  rm -rf "$AGH_TMP"
+fi
+
+if [ "$ADD_HONK" = "true" ]; then
+  [ -f "$PKG_DIR/honk/Makefile" ] || { echo "::error::honk 未拉到"; exit 1; }
+  [ -f "$PKG_DIR/luci-app-honk/Makefile" ] || { echo "::error::luci-app-honk 未拉到"; exit 1; }
+fi
+if [ "$ADD_OPENCLASH" = "true" ] && [ ! -f "$PKG_DIR/luci-app-openclash/Makefile" ]; then
+  echo "::error::luci-app-openclash 未拉到"
+  exit 1
+fi
+if [ "$ADD_ADGUARDHOME_LITE" = "true" ] && [ ! -f "$PKG_DIR/luci-app-adguardhome-lite/Makefile" ]; then
+  echo "::error::luci-app-adguardhome-lite 未拉到"
+  exit 1
+fi
+
+echo "=========================================="
+echo "diy-part1.sh 完成"
+echo "=========================================="
