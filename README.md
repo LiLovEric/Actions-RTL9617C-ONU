@@ -72,13 +72,13 @@
 - `diy-part2.sh`：配置加载后设置时区，并校验 IPTV 列表
 - `configs/plugins.config`：三份源码共用的插件开关和 Honk 所需内核 BTF
 
-公共包写在 `configs/rtl9617c.config`（LuCI、PON / PE / QoS v2、转发卸载）。目标平台符号由 workflow 按源码树写入：lyq1996 / crysister 使用 `CONFIG_TARGET_taurus`，OpenONU 使用 `CONFIG_TARGET_rtl9617c`。源码 overlay 只保留主题和平台差异。
+公共包写在 `configs/rtl9617c.config`（LuCI、PON / PE / QoS v2、转发卸载）。目标平台符号由 workflow 按源码树写入：lyq1996 / crysister 使用 `CONFIG_TARGET_taurus`，OpenONU 使用 `CONFIG_TARGET_rtl9617c`。源码 overlay 只保留主题和平台差异。OpenONU 上游默认还会打开一批自带 LuCI 应用；本仓库在 `configs/openonu.config` 里全部关掉，只保留公共硬件 LuCI 和下面三套模板插件。
 
 | 源码 | overlay | 附加插件 | 说明 |
 |---|---|---|---|
 | lyq1996 | `configs/lyq1996.config` | OpenClash、AdGuard Home Lite、Honk | 官方 LuCI，主题用 bootstrap |
 | crysister | `configs/crysister.config` | 同上 | ImmortalWrt LuCI，主题用 argon |
-| OpenONU | `configs/openonu.config` | 同上 | Linux 7.4-rc6，OpenONU 主题；仍保留 XZ / 1024 KiB squashfs |
+| OpenONU | `configs/openonu.config` | 同上 | Linux 7.4-rc6，OpenONU 主题；仍保留 XZ / 1024 KiB squashfs；关闭上游自带的额外 LuCI 应用 |
 
 Honk 的 OpenWrt 包来自 [`kenzok8/openwrt-honk`](https://github.com/kenzok8/openwrt-honk)，核心对应 [`daeuniverse/honk`](https://github.com/daeuniverse/honk)。`honk/Makefile` 下载已编译的 aarch64 核心，不在固件构建里现场编 Rust。
 
@@ -100,7 +100,7 @@ OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。
 | `.github/scripts/merge-config.sh` | 合并配置片段 |
 | `configs/rtl9617c.config` | 公共基准配置 |
 | `configs/plugins.config` | 三份源码共用的 OpenClash / Honk / AdGuard Home Lite |
-| `configs/*.config` | 按源码叠加的主题和平台差异 |
+| `configs/*.config` | 按源码叠加的主题和平台差异；OpenONU overlay 同时关闭上游额外 LuCI 应用 |
 | `diy-part1.sh` / `diy-part2.sh` | feeds 前拉插件；配置后设时区并校验 IPTV 列表 |
 | `files/www/iptv.m3u8` | 打进固件的 IPTV 列表 |
 
