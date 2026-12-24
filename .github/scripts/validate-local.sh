@@ -132,8 +132,7 @@ for f in \
   configs/rtl9617c.config configs/lyq1996.config configs/crysister.config configs/openonu.config \
   diy-part1.sh diy-part2.sh files/www/iptv.m3u8 \
   .github/workflows/openwrt-builder.yml \
-  .github/workflows/toolchain-builder.yml \
-  .github/workflows/update-checker.yml
+  .github/workflows/toolchain-builder.yml
 do
   [ -e "$f" ] || bad "missing $f"
 done
