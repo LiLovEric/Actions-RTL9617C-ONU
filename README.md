@@ -64,17 +64,27 @@
 
 ---
 
-## 各源码的配置差异
+## 统一模板与插件
 
-公共包写在 `configs/rtl9617c.config`（LuCI、PON / PE / QoS v2、转发卸载）。目标平台符号由 workflow 按源码树写入：lyq1996 / crysister 使用 `CONFIG_TARGET_taurus`，OpenONU 使用 `CONFIG_TARGET_rtl9617c`。
+三份源码共用同一套自定义入口：
+
+- `diy-part1.sh`：feeds 更新前拉取 OpenClash、AdGuard Home Lite、Honk
+- `diy-part2.sh`：配置加载后设置时区，并校验 IPTV 列表
+- `configs/plugins.config`：三份源码共用的插件开关和 Honk 所需内核 BTF
+
+公共包写在 `configs/rtl9617c.config`（LuCI、PON / PE / QoS v2、转发卸载）。目标平台符号由 workflow 按源码树写入：lyq1996 / crysister 使用 `CONFIG_TARGET_taurus`，OpenONU 使用 `CONFIG_TARGET_rtl9617c`。源码 overlay 只保留主题和平台差异。
 
 | 源码 | overlay | 附加插件 | 说明 |
 |---|---|---|---|
 | lyq1996 | `configs/lyq1996.config` | OpenClash、AdGuard Home Lite、Honk | 官方 LuCI，主题用 bootstrap |
 | crysister | `configs/crysister.config` | 同上 | ImmortalWrt LuCI，主题用 argon |
-| OpenONU | `configs/openonu.config` | 不叠加上述大插件 | Linux 7.4，遵守 48 MiB `.itb` / 16 MiB kernel 窗口，关闭 BTF，使用 OpenONU 主题 |
+| OpenONU | `configs/openonu.config` | 同上 | Linux 7.4-rc6，OpenONU 主题；仍保留 XZ / 1024 KiB squashfs |
 
-`diy-part1.sh` 只在前两份源码上拉取模板插件。OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。
+Honk 的 OpenWrt 包来自 [`kenzok8/openwrt-honk`](https://github.com/kenzok8/openwrt-honk)，核心对应 [`daeuniverse/honk`](https://github.com/daeuniverse/honk)。`honk/Makefile` 下载已编译的 aarch64 核心，不在固件构建里现场编 Rust。
+
+OpenONU 的 Linux 7.4-rc6 把 dae v2.1.3 做成用户态软件包，并且只在 Airoha / ZTE 配置里启用。RTL9617C 配置关闭 `DEBUG_INFO` / BTF / dae，以遵守 48 MiB `.itb` 与 16 MiB kernel `Image` 窗口。Honk 仍需单独打包 `honk` 与 `luci-app-honk`。本仓库给 OpenONU 的 RTL9617C 固件同样接入 Honk，因此会打开 BTF。这可能让 OpenONU 镜像超出上游窗口，刷机前需要核对该次产物体积。
+
+OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。
 
 ---
 
@@ -89,7 +99,8 @@
 | `.github/scripts/toolchain-fingerprint.sh` | 工具链指纹 |
 | `.github/scripts/merge-config.sh` | 合并配置片段 |
 | `configs/rtl9617c.config` | 公共基准配置 |
-| `configs/*.config` | 按源码叠加的差异配置 |
+| `configs/plugins.config` | 三份源码共用的 OpenClash / Honk / AdGuard Home Lite |
+| `configs/*.config` | 按源码叠加的主题和平台差异 |
 | `diy-part1.sh` / `diy-part2.sh` | feeds 前拉插件；配置后设时区并校验 IPTV 列表 |
 | `files/www/iptv.m3u8` | 打进固件的 IPTV 列表 |
 
@@ -102,6 +113,9 @@
 - [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)
 - [OpenONU/OpenONU](https://github.com/OpenONU/OpenONU)
 - [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)
+- [daeuniverse/honk](https://github.com/daeuniverse/honk) / [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)
+- [vernesong/OpenClash](https://github.com/vernesong/OpenClash)
+- [Ozero-top/luci-app-adguardhome-lite](https://github.com/Ozero-top/luci-app-adguardhome-lite)
 
 ## License
 

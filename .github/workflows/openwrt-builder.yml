@@ -145,8 +145,6 @@ jobs:
           /workdir/openwrt "$MODEL"
 
     - name: Load custom feeds
-      env:
-        ADD_TEMPLATE_PLUGINS: ${{ steps.plan.outputs.ADD_TEMPLATE_PLUGINS }}
       run: |
         chmod +x "$DIY_P1_SH"
         cd openwrt
@@ -209,6 +207,11 @@ jobs:
         if [ "$CONFIG_NAME" = "auto" ] && [ -n "$CONFIG_OVERLAY" ] && [ -e "$CONFIG_OVERLAY" ]; then
           echo "--- 叠加 ${CONFIG_OVERLAY} ---"
           bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" openwrt/.config "$CONFIG_OVERLAY"
+        fi
+
+        if [ "$CONFIG_NAME" = "auto" ] && [ -e configs/plugins.config ]; then
+          echo "--- 叠加 configs/plugins.config 的共用插件 ---"
+          bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" openwrt/.config configs/plugins.config
         fi
 
         if [ -e configs/release.config ]; then

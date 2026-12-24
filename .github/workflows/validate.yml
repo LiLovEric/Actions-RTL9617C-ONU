@@ -43,5 +43,6 @@ jobs:
       - name: Validate YAML, shell scripts, and model mapping
         env:
           VALIDATE_REQUIRE_TREES: '1'
+          VALIDATE_PLUGIN_SOURCES: '1'
         run: |
           bash .github/scripts/validate-local.sh

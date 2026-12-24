@@ -2,14 +2,16 @@
 #
 # diy-part1.sh — 在 feeds update 之前运行，cwd = openwrt 根目录
 #
-# ADD_TEMPLATE_PLUGINS=true  时拉取模板插件：OpenClash / AdGuard Home Lite / Honk
-# ADD_TEMPLATE_PLUGINS=false 时跳过（OpenONU 需要给 U-Boot 窗口留体积）
+# 三份源码共用这一份脚本，拉取同一套模板插件：
+#   OpenClash / AdGuard Home Lite / Honk
+#
+# 开关集中在下面，改 true/false 即可。不要按源码分支跳过。
 #
 
 set -o pipefail
 
 echo "=========================================="
-echo "拉取可选插件 (diy-part1.sh - RTL9617C ONU)"
+echo "拉取模板插件 (diy-part1.sh - RTL9617C ONU)"
 echo "=========================================="
 
 # 修复部分上游 image/Makefile 里的 conntrack-tools 包名
@@ -19,15 +21,6 @@ for IMG_MK in target/linux/taurus/image/Makefile target/linux/rtl9617c/image/Mak
     echo "✅ 已修正 $IMG_MK 中的 conntrack-tools -> conntrack"
   fi
 done
-
-ADD_TEMPLATE_PLUGINS="${ADD_TEMPLATE_PLUGINS:-true}"
-if [ "$ADD_TEMPLATE_PLUGINS" != "true" ]; then
-  echo "当前源码关闭模板附加插件，跳过 OpenClash / AdGuard Home Lite / Honk"
-  echo "=========================================="
-  echo "diy-part1.sh 完成"
-  echo "=========================================="
-  exit 0
-fi
 
 PKG_DIR="package/custom"
 mkdir -p "$PKG_DIR"
@@ -49,10 +42,21 @@ clone() {  # clone <url> <dir> [branch]
   return 1
 }
 
+# ---------------------------------------------------------
+# 插件开关（三份源码共用）
+# ---------------------------------------------------------
 ADD_OPENCLASH=true
 ADD_ADGUARDHOME_LITE=true
 ADD_HONK=true
 
+# ---------------------------------------------------------
+# Honk
+#   核心源码: https://github.com/daeuniverse/honk
+#   OpenWrt 包: https://github.com/kenzok8/openwrt-honk
+#     仓库根下有 honk/、luci-app-honk/，挪到 package/custom
+#     预编译 aarch64 核心从 GitHub Releases 下载，不在本机编 Rust
+#     Makefile 里的 CORE_COMMIT 钉住 daeuniverse/honk
+# ---------------------------------------------------------
 if [ "$ADD_HONK" = "true" ]; then
   if clone https://github.com/kenzok8/openwrt-honk "$PKG_DIR/openwrt-honk" main; then
     rm -rf "$PKG_DIR/honk" "$PKG_DIR/luci-app-honk"
@@ -63,12 +67,18 @@ if [ "$ADD_HONK" = "true" ]; then
       echo "::error::honk 或 luci-app-honk 的 Makefile 不存在"
       exit 1
     fi
-    echo "✅ 已就绪: honk + luci-app-honk"
+    if ! grep -q 'daeuniverse/honk' "$PKG_DIR/honk/Makefile"; then
+      echo "::error::honk/Makefile 未指向 daeuniverse/honk，打包来源可能已变化"
+      exit 1
+    fi
+    echo "✅ 已就绪: honk + luci-app-honk（核心来自 daeuniverse/honk）"
   else
     echo "::error::openwrt-honk 拉取失败"
     exit 1
   fi
 
+  # v2ray-geoip / v2ray-geosite（honk DEPENDS 需要）
+  # 官方 packages feed 通常已带 v2ray-geodata；这里再备一份，避免个别源码缺包。
   if clone https://github.com/kenzok8/small "$PKG_DIR/small-tmp" master; then
     if [ -d "$PKG_DIR/small-tmp/v2ray-geodata" ]; then
       rm -rf "$PKG_DIR/v2ray-geodata"
@@ -85,6 +95,10 @@ if [ "$ADD_HONK" = "true" ]; then
   fi
 fi
 
+# ---------------------------------------------------------
+# OpenClash（vernesong/OpenClash）
+# 仓库结构：根目录下有 luci-app-openclash/，需挪到 package/custom
+# ---------------------------------------------------------
 if [ "$ADD_OPENCLASH" = "true" ]; then
   echo "::warning::OpenClash 依赖 bash/ruby/ruby-yaml 等，编译时间会明显变长"
   if clone https://github.com/vernesong/OpenClash "$PKG_DIR/OpenClash" master; then
@@ -102,6 +116,10 @@ if [ "$ADD_OPENCLASH" = "true" ]; then
   fi
 fi
 
+# ---------------------------------------------------------
+# AdGuard Home Lite（Ozero-top/luci-app-adguardhome-lite）
+# 源码在 src/luci-app-adguardhome-lite/，需拷到 package/custom
+# ---------------------------------------------------------
 if [ "$ADD_ADGUARDHOME_LITE" = "true" ]; then
   AGH_TMP="$(mktemp -d)/agh-lite"
   if clone https://github.com/Ozero-top/luci-app-adguardhome-lite "$AGH_TMP" main \
@@ -121,6 +139,9 @@ if [ "$ADD_ADGUARDHOME_LITE" = "true" ]; then
   rm -rf "$AGH_TMP"
 fi
 
+# ---------------------------------------------------------
+# 校验
+# ---------------------------------------------------------
 if [ "$ADD_HONK" = "true" ]; then
   [ -f "$PKG_DIR/honk/Makefile" ] || { echo "::error::honk 未拉到"; exit 1; }
   [ -f "$PKG_DIR/luci-app-honk/Makefile" ] || { echo "::error::luci-app-honk 未拉到"; exit 1; }

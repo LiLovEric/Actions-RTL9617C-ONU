@@ -74,6 +74,10 @@ for src in lyq1996/rtl9617c-openwrt crysister/rtl9617c-immortalwrt OpenONU/OpenO
     out=$(bash .github/scripts/resolve-build.sh plan "$src" auto "$model")
     echo "$out" | grep -q "^SOURCE=${src}$" || bad "plan source $src"
     echo "$out" | grep -q "^MODEL=" || bad "plan model $model"
+    echo "$out" | grep -q "^CONFIG_OVERLAY=configs/" || bad "plan overlay $src"
+    if echo "$out" | grep -q "^ADD_TEMPLATE_PLUGINS="; then
+      bad "plan should not gate plugins per source ($src)"
+    fi
   done
 done
 if bash .github/scripts/resolve-build.sh plan "not-a-source" auto PT1500-H10 >/tmp/plan-bad.out 2>/tmp/plan-bad.err; then
@@ -126,10 +130,94 @@ else
 fi
 rm -rf "$fake"
 
+note "unified plugin template"
+for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
+  grep -q "^CONFIG_PACKAGE_${pkg}=y" configs/plugins.config || bad "plugins.config missing $pkg"
+done
+grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" configs/plugins.config || bad "plugins.config missing kernel BTF for honk"
+for overlay in configs/lyq1996.config configs/crysister.config configs/openonu.config; do
+  if grep -q "CONFIG_PACKAGE_luci-app-openclash" "$overlay" \
+     || grep -q "CONFIG_PACKAGE_honk" "$overlay" \
+     || grep -q "CONFIG_PACKAGE_luci-app-adguardhome-lite" "$overlay"; then
+    bad "$overlay should not carry the shared plugin set"
+  fi
+done
+if grep -q "ADD_TEMPLATE_PLUGINS" diy-part1.sh .github/scripts/resolve-build.sh .github/workflows/openwrt-builder.yml; then
+  bad "plugin integration is still gated per source"
+fi
+grep -q "kenzok8/openwrt-honk" diy-part1.sh || bad "diy-part1.sh missing kenzok8/openwrt-honk"
+grep -q "daeuniverse/honk" diy-part1.sh || bad "diy-part1.sh missing daeuniverse/honk"
+grep -q "vernesong/OpenClash" diy-part1.sh || bad "diy-part1.sh missing OpenClash"
+grep -q "luci-app-adguardhome-lite" diy-part1.sh || bad "diy-part1.sh missing AdGuard Home Lite"
+grep -q "configs/plugins.config" .github/workflows/openwrt-builder.yml || bad "firmware workflow does not merge plugins.config"
+
+python3 - <<'PY'
+import pathlib, sys
+needed = {
+    "luci-app-openclash",
+    "luci-app-adguardhome-lite",
+    "honk",
+    "luci-app-honk",
+}
+for name in (
+    ".github/required-packages-lyq1996.txt",
+    ".github/required-packages-crysister.txt",
+    ".github/required-packages-openonu.txt",
+):
+    pkgs = set()
+    banned = set()
+    for raw in pathlib.Path(name).read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("!"):
+            banned.add(line[1:])
+        else:
+            pkgs.add(line)
+    missing = needed - pkgs
+    blocked = needed & banned
+    if missing or blocked:
+        sys.stderr.write(f"{name} plugin mismatch missing={sorted(missing)} banned={sorted(blocked)}\n")
+        sys.exit(1)
+    print(f"  ok  {name} requires {sorted(needed)}")
+PY
+
+note "merged auto config includes shared plugins"
+tmpdir=$(mktemp -d)
+for overlay in configs/lyq1996.config configs/crysister.config configs/openonu.config; do
+  cfg="$tmpdir/$(basename "$overlay")"
+  cat configs/rtl9617c.config > "$cfg"
+  bash .github/scripts/merge-config.sh "$cfg" "$overlay" configs/plugins.config configs/release.config
+  for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
+    grep -q "^CONFIG_PACKAGE_${pkg}=y" "$cfg" || bad "$(basename "$overlay") merge missing $pkg"
+  done
+  grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" "$cfg" || bad "$(basename "$overlay") merge missing BTF"
+done
+rm -rf "$tmpdir"
+echo "  ok  all three overlays inherit the shared plugin set"
+
+if [ "${VALIDATE_PLUGIN_SOURCES:-0}" = "1" ]; then
+  note "plugin source layout"
+  plugdir=$(mktemp -d)
+  git clone --depth 1 -b main https://github.com/kenzok8/openwrt-honk "$plugdir/openwrt-honk"
+  [ -f "$plugdir/openwrt-honk/honk/Makefile" ] || bad "openwrt-honk missing honk/Makefile"
+  [ -f "$plugdir/openwrt-honk/luci-app-honk/Makefile" ] || bad "openwrt-honk missing luci-app-honk/Makefile"
+  grep -q "daeuniverse/honk" "$plugdir/openwrt-honk/honk/Makefile" || bad "honk Makefile is not packaged from daeuniverse/honk"
+  git clone --depth 1 -b master https://github.com/vernesong/OpenClash "$plugdir/OpenClash"
+  [ -f "$plugdir/OpenClash/luci-app-openclash/Makefile" ] || bad "OpenClash missing luci-app-openclash/Makefile"
+  git clone --depth 1 -b main https://github.com/Ozero-top/luci-app-adguardhome-lite "$plugdir/agh"
+  [ -f "$plugdir/agh/src/luci-app-adguardhome-lite/Makefile" ] || bad "AdGuard Home Lite layout changed"
+  git clone --depth 1 -b master https://github.com/kenzok8/small "$plugdir/small"
+  [ -f "$plugdir/small/v2ray-geodata/Makefile" ] || bad "kenzok8/small missing v2ray-geodata"
+  echo "  ok  plugin source trees still match diy-part1.sh"
+  rm -rf "$plugdir"
+fi
+
 note "required files"
 for f in \
   README.md LICENSE \
-  configs/rtl9617c.config configs/lyq1996.config configs/crysister.config configs/openonu.config \
+  configs/rtl9617c.config configs/plugins.config \
+  configs/lyq1996.config configs/crysister.config configs/openonu.config \
   diy-part1.sh diy-part2.sh files/www/iptv.m3u8 \
   .github/workflows/openwrt-builder.yml \
   .github/workflows/toolchain-builder.yml
