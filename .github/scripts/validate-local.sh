@@ -297,10 +297,141 @@ for f in \
   configs/lyq1996.config configs/crysister.config configs/openonu.config \
   diy-part1.sh files/www/iptv.m3u8 \
   .github/workflows/openwrt-builder.yml \
-  .github/workflows/toolchain-builder.yml
+  .github/workflows/toolchain-builder.yml \
+  .github/scripts/check-toolchain-cache.sh
 do
   [ -e "$f" ] || bad "missing $f"
 done
+
+note "toolchain cache v4 health guards"
+python3 - <<'PY'
+import pathlib, sys, yaml
+
+def load(path):
+    data = yaml.safe_load(pathlib.Path(path).read_text())
+    if not isinstance(data, dict):
+        sys.stderr.write(f"{path} did not parse to a mapping\n")
+        sys.exit(1)
+    return data
+
+def steps_of(wf):
+    jobs = wf.get("jobs") or {}
+    out = []
+    for job in jobs.values():
+        out.extend(job.get("steps") or [])
+    return out
+
+def cache_steps(steps, action_prefix):
+    found = []
+    for step in steps:
+        uses = str(step.get("uses") or "")
+        if uses.startswith(action_prefix):
+            found.append(step)
+    return found
+
+errors = []
+for path in (
+    ".github/workflows/openwrt-builder.yml",
+    ".github/workflows/toolchain-builder.yml",
+):
+    text = pathlib.Path(path).read_text()
+    wf = load(path)
+    steps = steps_of(wf)
+    restore = [
+        s for s in cache_steps(steps, "actions/cache/restore@")
+        if "toolchain-" in str((s.get("with") or {}).get("key") or "")
+    ]
+    save = [
+        s for s in cache_steps(steps, "actions/cache/save@")
+        if "toolchain-" in str((s.get("with") or {}).get("key") or "")
+    ]
+    if len(restore) != 1:
+        errors.append(f"{path} expected 1 toolchain restore step, got {len(restore)}")
+        continue
+    if len(save) != 1:
+        errors.append(f"{path} expected 1 toolchain save step, got {len(save)}")
+        continue
+
+    for kind, step in (("restore", restore[0]), ("save", save[0])):
+        with_ = step.get("with") or {}
+        key = str(with_.get("key") or "")
+        cache_path = str(with_.get("path") or "")
+        restore_keys = str(with_.get("restore-keys") or "")
+        if "toolchain-v4-" not in key:
+            errors.append(f"{path} {kind} key is not toolchain-v4-: {key}")
+        if "/workdir/openwrt/staging_dir/.prepared" not in cache_path:
+            errors.append(f"{path} {kind} path missing /workdir/openwrt/staging_dir/.prepared")
+        if restore_keys:
+            errors.append(f"{path} {kind} still has restore-keys: {restore_keys!r}")
+        if "toolchain-v3-" in restore_keys or "toolchain-v2-" in restore_keys:
+            errors.append(f"{path} {kind} restore-keys still references stale prefixes")
+
+    if "toolchain-v3-" in text or "toolchain-v2-" in text:
+        errors.append(f"{path} still references toolchain-v3- or toolchain-v2-")
+
+    ready_saves = [
+        s for s in save
+        if "ready == 'true'" in str(s.get("if") or "")
+        or 'ready == "true"' in str(s.get("if") or "")
+    ]
+    if not ready_saves:
+        errors.append(f"{path} save step is not gated on ready == 'true'")
+
+    health_ids = {str(s.get("id") or "") for s in steps}
+    if path.endswith("openwrt-builder.yml"):
+        if "tc_health" not in health_ids:
+            errors.append(f"{path} missing post-restore health check id tc_health")
+        if "tc_ready" not in health_ids:
+            errors.append(f"{path} missing pre-save check id tc_ready")
+        summary = next((s for s in steps if s.get("name") == "工具链复用结果"), None)
+        if not summary or "steps.tc_health.outputs.healthy" not in str(summary.get("run") or ""):
+            errors.append(f"{path} summary step does not reflect the health check result")
+    else:
+        if "tc_ready" not in health_ids:
+            errors.append(f"{path} missing pre-save check id tc_ready")
+
+if errors:
+    sys.stderr.write("\n".join(errors) + "\n")
+    sys.exit(1)
+print("  ok  both workflows use toolchain-v4-, cache staging_dir/.prepared, and drop stale restore-keys")
+PY
+
+health_root=$(mktemp -d)
+mkdir -p \
+  "$health_root/staging_dir/host/share/aclocal" \
+  "$health_root/staging_dir/host/bin" \
+  "$health_root/staging_dir/toolchain-test/bin" \
+  "$health_root/build_dir/host" \
+  "$health_root/build_dir/toolchain-test"
+touch "$health_root/staging_dir/.prepared" "$health_root/staging_dir/host/.prepared"
+touch "$health_root/staging_dir/host/share/aclocal/libtool.m4"
+for tool in aclocal autoconf automake; do
+  printf '#!/bin/sh\nexit 0\n' > "$health_root/staging_dir/host/bin/$tool"
+  chmod +x "$health_root/staging_dir/host/bin/$tool"
+done
+printf '#!/bin/sh\necho fake-gcc\n' > "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
+chmod +x "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
+if bash .github/scripts/check-toolchain-cache.sh check "$health_root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
+  grep -q '^healthy=true$' /tmp/tc-health.ok || bad "healthy cache did not report healthy=true"
+  echo "  ok  complete fake toolchain cache is healthy"
+else
+  bad "complete fake toolchain cache should be healthy"
+  cat /tmp/tc-health.err || true
+fi
+rm -f "$health_root/staging_dir/.prepared"
+if bash .github/scripts/check-toolchain-cache.sh check "$health_root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
+  bad "cache missing staging_dir/.prepared should be unhealthy"
+else
+  grep -q 'staging_dir/.prepared' /tmp/tc-health.err || bad "unhealthy cache did not name missing staging_dir/.prepared"
+  echo "  ok  missing staging_dir/.prepared is rejected"
+fi
+bash .github/scripts/check-toolchain-cache.sh discard "$health_root" >/tmp/tc-discard.out
+[ ! -e "$health_root/staging_dir/host" ] || bad "discard left staging_dir/host"
+[ ! -e "$health_root/staging_dir/toolchain-test" ] || bad "discard left staging_dir/toolchain-*"
+[ ! -e "$health_root/build_dir/host" ] || bad "discard left build_dir/host"
+[ ! -e "$health_root/build_dir/toolchain-test" ] || bad "discard left build_dir/toolchain-*"
+rm -rf "$health_root"
+echo "  ok  discard removes restored host and toolchain directories"
 
 if [ "$fail" -ne 0 ]; then
   echo "validation failed"

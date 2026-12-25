@@ -441,14 +441,12 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: |
+          /workdir/openwrt/staging_dir/.prepared
           /workdir/openwrt/staging_dir/host
           /workdir/openwrt/staging_dir/toolchain-*
           /workdir/openwrt/build_dir/toolchain-*
           /workdir/openwrt/build_dir/host
-        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
-        restore-keys: |
-          toolchain-v2-${{ steps.tc.outputs.fingerprint }}
-          toolchain-${{ steps.tc.outputs.fingerprint }}
+        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
 
     - name: 修正缓存恢复出来的时间戳
       if: env.REUSE_TOOLCHAIN == 'true' && steps.tc_cache.outputs.cache-matched-key != ''
@@ -478,25 +476,59 @@ jobs:
           fi
         done
 
+    - name: 检查恢复的工具链缓存
+      id: tc_health
+      if: env.REUSE_TOOLCHAIN == 'true' && steps.tc_cache.outputs.cache-matched-key != ''
+      env:
+        CACHE_KEY: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
+        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
+          echo "healthy=true" >> "$GITHUB_OUTPUT"
+          echo "✅ 恢复的工具链缓存通过健康检查"
+          echo "$OUT"
+        else
+          echo "healthy=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::恢复的工具链缓存不健康，已丢弃并改为从头编译。失败项: ${OUT}"
+          bash "$CHECK" discard /workdir/openwrt
+          if [ -n "${CACHE_KEY:-}" ]; then
+            if gh cache delete "$CACHE_KEY" --repo "$GITHUB_REPOSITORY"; then
+              echo "已删除损坏的远程缓存: $CACHE_KEY"
+            else
+              echo "::warning::无法删除损坏的远程缓存 $CACHE_KEY，本次重编后可能无法覆盖写入"
+            fi
+          fi
+        fi
+
     - name: 工具链复用结果
       run: |
-        KEY="toolchain-v3-${{ steps.tc.outputs.fingerprint }}"
+        KEY="toolchain-v4-${{ steps.tc.outputs.fingerprint }}"
         MATCHED="${{ steps.tc_cache.outputs.cache-matched-key }}"
         HIT="${{ steps.tc_cache.outputs.cache-hit }}"
+        HEALTH="${{ steps.tc_health.outputs.healthy }}"
         TOOLS_STAMP=$(ls /workdir/openwrt/staging_dir/host/stamp/.tools_compile_* 2>/dev/null | wc -l)
 
         if [ "$REUSE_TOOLCHAIN" != "true" ]; then
           echo "::notice::已选择「不复用工具链」，本次将从头编译工具链（会慢 20~40 分钟）"
           STATE="不复用（手动关闭）"
+          HEALTH_TEXT="未检查（未复用缓存）"
         elif [ -z "$MATCHED" ]; then
           echo "::warning::工具链缓存未命中，本次会顺带把工具链一起编了（多花 20~40 分钟）"
           STATE="未命中，本次随固件一起编译"
+          HEALTH_TEXT="未检查（缓存未命中）"
+        elif [ "$HEALTH" = "false" ]; then
+          echo "::warning::工具链缓存已命中但健康检查失败，已丢弃损坏缓存并从头编译"
+          STATE="缓存损坏，已丢弃并重编"
+          HEALTH_TEXT="失败，已丢弃 \`$MATCHED\`"
         elif [ "$HIT" = "true" ]; then
           echo "::notice::工具链缓存精确命中（$KEY），tools 和工具链都跳过"
           STATE="精确命中，tools + 工具链均跳过"
+          HEALTH_TEXT="通过"
         else
-          echo "::notice::工具链缓存前缀命中（$MATCHED），非当前版本"
-          STATE="前缀命中 \`$MATCHED\`"
+          echo "::notice::工具链缓存命中（$MATCHED）"
+          STATE="命中 \`$MATCHED\`"
+          HEALTH_TEXT="${HEALTH:-未检查}"
         fi
 
         {
@@ -504,6 +536,7 @@ jobs:
           echo ""
           echo "- 指纹：\`${{ steps.tc.outputs.fingerprint }}\`"
           echo "- 状态：$STATE"
+          echo "- 健康检查：$HEALTH_TEXT"
           echo "- tools 完成戳：${TOOLS_STAMP} 个"
         } >> "$GITHUB_STEP_SUMMARY"
 
@@ -581,20 +614,39 @@ jobs:
         echo "DEVICE_NAME=_${DN}" >> "$GITHUB_ENV"
         echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> "$GITHUB_ENV"
 
+    - name: 检查工具链缓存是否可保存
+      id: tc_ready
+      if: >-
+        always() && env.REUSE_TOOLCHAIN == 'true'
+        && steps.tc.outcome == 'success'
+        && steps.tc.outputs.fingerprint != ''
+      run: |
+        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
+        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "✅ 工具链完整，允许写入 toolchain-v4 缓存"
+          echo "$OUT"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::工具链不完整或已损坏，跳过保存 toolchain-v4 缓存。失败项: ${OUT}"
+        fi
+
     - name: Save toolchain cache
       if: >-
         always() && env.REUSE_TOOLCHAIN == 'true'
         && steps.tc.outcome == 'success'
         && steps.tc.outputs.fingerprint != ''
-        && steps.tc_cache.outputs.cache-hit != 'true'
+        && steps.tc_ready.outputs.ready == 'true'
+        && (steps.tc_cache.outputs.cache-hit != 'true' || steps.tc_health.outputs.healthy == 'false')
       uses: actions/cache/save@v5
       with:
         path: |
+          /workdir/openwrt/staging_dir/.prepared
           /workdir/openwrt/staging_dir/host
           /workdir/openwrt/staging_dir/toolchain-*
           /workdir/openwrt/build_dir/toolchain-*
           /workdir/openwrt/build_dir/host
-        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
+        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
 
     - name: Check space usage
       if: (!cancelled())
