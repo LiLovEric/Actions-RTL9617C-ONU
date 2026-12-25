@@ -191,7 +191,6 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: |
-          /workdir/openwrt/staging_dir/.prepared
           /workdir/openwrt/staging_dir/host
           /workdir/openwrt/staging_dir/toolchain-*
           /workdir/openwrt/build_dir/toolchain-*
@@ -215,14 +214,12 @@ jobs:
              -o -name '.prepared*' -o -name '.installed*' \) \
           -exec touch -h -d "$FUT" {} + 2>/dev/null || true
 
-        for f in staging_dir/.prepared staging_dir/host/.prepared; do
-          if [ -e "$f" ]; then
-            touch -h -d "$FUT" "$f"
-            echo "✅ 已推到未来: $f"
-          else
-            echo "::warning::$f 不存在（tools 大概没编完过）"
-          fi
-        done
+        if [ -e staging_dir/host/.prepared ]; then
+          touch -h -d "$FUT" staging_dir/host/.prepared
+          echo "✅ 已推到未来: staging_dir/host/.prepared"
+        else
+          echo "::warning::staging_dir/host/.prepared 不存在（tools 大概没编完过）"
+        fi
 
     - name: 检查恢复的工具链缓存
       id: tc_health
@@ -290,7 +287,6 @@ jobs:
       uses: actions/cache/save@v5
       with:
         path: |
-          /workdir/openwrt/staging_dir/.prepared
           /workdir/openwrt/staging_dir/host
           /workdir/openwrt/staging_dir/toolchain-*
           /workdir/openwrt/build_dir/toolchain-*
