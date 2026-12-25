@@ -60,7 +60,7 @@
 2. 选择与固件构建相同的 **source / branch**
 3. `force_rebuild=false` 时，已有缓存则跳过
 
-工具链缓存 key 带源码短名，三份上游互不覆盖。固件构建在 `reuse_toolchain=true` 时会自动命中对应缓存。
+工具链缓存 key 带源码短名，三份上游互不覆盖。固件构建在 `reuse_toolchain=true` 时会自动命中对应缓存。缓存会带上 `staging_dir/.prepared`；恢复后若缺少 host 工具、`libtool.m4` 或交叉编译器，构建会丢弃该缓存并从头重编，不完整的工具链也不会再写回缓存。
 
 ---
 
@@ -98,6 +98,7 @@ OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。OpenONU 在选
 | `.github/workflows/validate.yml` | YAML / 脚本 / 机型映射检查 |
 | `.github/scripts/resolve-build.sh` | 解析 source/branch/model，并核对上游是否支持该机型 |
 | `.github/scripts/toolchain-fingerprint.sh` | 工具链指纹 |
+| `.github/scripts/check-toolchain-cache.sh` | 检查恢复/保存的工具链缓存是否完整 |
 | `.github/scripts/merge-config.sh` | 合并配置片段 |
 | `configs/rtl9617c.config` | 公共基准配置 |
 | `configs/plugins.config` | 三份源码共用的 OpenClash / Honk / AdGuard Home Lite |

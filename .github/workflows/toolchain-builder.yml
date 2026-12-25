@@ -164,7 +164,7 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        KEY="toolchain-v3-${{ steps.tc.outputs.fingerprint }}"
+        KEY="toolchain-v4-${{ steps.tc.outputs.fingerprint }}"
         echo "要查的 key: $KEY"
 
         if [ "$FORCE_REBUILD" = "true" ]; then
@@ -191,14 +191,12 @@ jobs:
       uses: actions/cache/restore@v5
       with:
         path: |
+          /workdir/openwrt/staging_dir/.prepared
           /workdir/openwrt/staging_dir/host
           /workdir/openwrt/staging_dir/toolchain-*
           /workdir/openwrt/build_dir/toolchain-*
           /workdir/openwrt/build_dir/host
-        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
-        restore-keys: |
-          toolchain-v2-${{ steps.tc.outputs.fingerprint }}
-          toolchain-${{ steps.tc.outputs.fingerprint }}
+        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
 
     - name: 修正缓存时间戳
       if: steps.restore.outputs.cache-matched-key != ''
@@ -226,9 +224,24 @@ jobs:
           fi
         done
 
+    - name: 检查恢复的工具链缓存
+      id: tc_health
+      if: steps.restore.outputs.cache-matched-key != ''
+      run: |
+        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
+        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
+          echo "healthy=true" >> "$GITHUB_OUTPUT"
+          echo "✅ 恢复的工具链缓存通过健康检查"
+          echo "$OUT"
+        else
+          echo "healthy=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::恢复的工具链缓存不健康，已丢弃并改为从头编译。失败项: ${OUT}"
+          bash "$CHECK" discard /workdir/openwrt
+        fi
+
     - name: 编译工具链
       id: build
-      if: steps.check.outputs.need_build == 'true'
+      if: steps.check.outputs.need_build == 'true' || steps.tc_health.outputs.healthy == 'false'
       env:
         SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
       run: |
@@ -253,20 +266,36 @@ jobs:
         fi
         echo "✅ 完成戳: $STAMP"
 
+    - name: 检查工具链缓存是否可保存
+      id: tc_ready
+      if: always() && steps.tc.outcome == 'success' && steps.tc.outputs.fingerprint != ''
+      run: |
+        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
+        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "✅ 工具链完整，允许写入 toolchain-v4 缓存"
+          echo "$OUT"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::工具链不完整或已损坏，跳过保存 toolchain-v4 缓存。失败项: ${OUT}"
+        fi
+
     - name: 保存工具链缓存
       id: save
       if: >-
-        success()
+        always()
+        && steps.tc_ready.outputs.ready == 'true'
         && steps.build.outcome != 'failure'
-        && (steps.build.outcome == 'success' || steps.restore.outputs.cache-hit == 'true')
+        && (steps.restore.outputs.cache-hit != 'true' || steps.tc_health.outputs.healthy == 'false')
       uses: actions/cache/save@v5
       with:
         path: |
+          /workdir/openwrt/staging_dir/.prepared
           /workdir/openwrt/staging_dir/host
           /workdir/openwrt/staging_dir/toolchain-*
           /workdir/openwrt/build_dir/toolchain-*
           /workdir/openwrt/build_dir/host
-        key: toolchain-v3-${{ steps.tc.outputs.fingerprint }}
+        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
 
     - name: 结果汇总
       if: always()
