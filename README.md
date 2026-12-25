@@ -56,7 +56,7 @@
 2. 选择与固件构建相同的 **source / branch**
 3. `force_rebuild=false` 时，已有缓存则跳过
 
-工具链缓存 key 带源码短名，三份上游互不覆盖。固件构建在 `reuse_toolchain=true` 时会自动命中对应缓存。缓存会带上 `staging_dir/.prepared`；恢复后若缺少 host 工具、`libtool.m4` 或交叉编译器，构建会丢弃该缓存并从头重编，不完整的工具链也不会再写回缓存。
+工具链缓存 key 带源码短名，三份上游互不覆盖。固件构建在 `reuse_toolchain=true` 时会自动命中对应缓存。完成戳是 `staging_dir/host/.prepared`、`staging_dir/host/stamp/.tools_compile_*` 和 `staging_dir/toolchain-*/stamp/.gcc_final_installed`。恢复后若缺少这些戳记、host 工具、`libtool.m4` 或交叉编译器，构建会丢弃该缓存并从头重编，不完整的工具链也不会再写回缓存。
 
 ---
 

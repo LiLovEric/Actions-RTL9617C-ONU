@@ -359,8 +359,18 @@ for path in (
         restore_keys = str(with_.get("restore-keys") or "")
         if "toolchain-v4-" not in key:
             errors.append(f"{path} {kind} key is not toolchain-v4-: {key}")
-        if "/workdir/openwrt/staging_dir/.prepared" not in cache_path:
-            errors.append(f"{path} {kind} path missing /workdir/openwrt/staging_dir/.prepared")
+        for required in (
+            "/workdir/openwrt/staging_dir/host",
+            "/workdir/openwrt/staging_dir/toolchain-*",
+            "/workdir/openwrt/build_dir/toolchain-*",
+            "/workdir/openwrt/build_dir/host",
+        ):
+            if required not in cache_path:
+                errors.append(f"{path} {kind} path missing {required}")
+        if "/workdir/openwrt/staging_dir/.prepared" in cache_path:
+            errors.append(
+                f"{path} {kind} path still caches nonexistent /workdir/openwrt/staging_dir/.prepared"
+            )
         if restore_keys:
             errors.append(f"{path} {kind} still has restore-keys: {restore_keys!r}")
         if "toolchain-v3-" in restore_keys or "toolchain-v2-" in restore_keys:
@@ -368,6 +378,8 @@ for path in (
 
     if "toolchain-v3-" in text or "toolchain-v2-" in text:
         errors.append(f"{path} still references toolchain-v3- or toolchain-v2-")
+    if "staging_dir/.prepared" in text:
+        errors.append(f"{path} still requires nonexistent staging_dir/.prepared")
 
     ready_saves = [
         s for s in save
@@ -393,38 +405,75 @@ for path in (
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")
     sys.exit(1)
-print("  ok  both workflows use toolchain-v4-, cache staging_dir/.prepared, and drop stale restore-keys")
+print("  ok  both workflows use toolchain-v4-, skip nonexistent staging_dir/.prepared, and drop stale restore-keys")
 PY
 
+make_healthy_cache() {
+  local root="$1"
+  rm -rf "$root"
+  mkdir -p \
+    "$root/staging_dir/host/share/aclocal" \
+    "$root/staging_dir/host/bin" \
+    "$root/staging_dir/host/stamp" \
+    "$root/staging_dir/toolchain-test/bin" \
+    "$root/staging_dir/toolchain-test/stamp" \
+    "$root/build_dir/host" \
+    "$root/build_dir/toolchain-test"
+  touch "$root/staging_dir/host/.prepared"
+  touch "$root/staging_dir/host/stamp/.tools_compile_y"
+  touch "$root/staging_dir/toolchain-test/stamp/.gcc_final_installed"
+  touch "$root/staging_dir/host/share/aclocal/libtool.m4"
+  local tool
+  for tool in aclocal autoconf automake; do
+    printf '#!/bin/sh\nexit 0\n' > "$root/staging_dir/host/bin/$tool"
+    chmod +x "$root/staging_dir/host/bin/$tool"
+  done
+  printf '#!/bin/sh\necho fake-gcc\n' > "$root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
+  chmod +x "$root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
+}
+
+expect_unhealthy() {
+  local root="$1" needle="$2" label="$3"
+  if bash .github/scripts/check-toolchain-cache.sh check "$root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
+    bad "cache $label should be unhealthy"
+  else
+    grep -Fq "$needle" /tmp/tc-health.err || bad "unhealthy cache did not name $label"
+    echo "  ok  $label is rejected"
+  fi
+}
+
 health_root=$(mktemp -d)
-mkdir -p \
-  "$health_root/staging_dir/host/share/aclocal" \
-  "$health_root/staging_dir/host/bin" \
-  "$health_root/staging_dir/toolchain-test/bin" \
-  "$health_root/build_dir/host" \
-  "$health_root/build_dir/toolchain-test"
-touch "$health_root/staging_dir/.prepared" "$health_root/staging_dir/host/.prepared"
-touch "$health_root/staging_dir/host/share/aclocal/libtool.m4"
-for tool in aclocal autoconf automake; do
-  printf '#!/bin/sh\nexit 0\n' > "$health_root/staging_dir/host/bin/$tool"
-  chmod +x "$health_root/staging_dir/host/bin/$tool"
-done
-printf '#!/bin/sh\necho fake-gcc\n' > "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
-chmod +x "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
+make_healthy_cache "$health_root"
+if [ -e "$health_root/staging_dir/.prepared" ]; then
+  bad "fake healthy tree should not create nonexistent staging_dir/.prepared"
+fi
 if bash .github/scripts/check-toolchain-cache.sh check "$health_root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
   grep -q '^healthy=true$' /tmp/tc-health.ok || bad "healthy cache did not report healthy=true"
-  echo "  ok  complete fake toolchain cache is healthy"
+  echo "  ok  complete fake toolchain cache is healthy without staging_dir/.prepared"
 else
   bad "complete fake toolchain cache should be healthy"
   cat /tmp/tc-health.err || true
 fi
-rm -f "$health_root/staging_dir/.prepared"
-if bash .github/scripts/check-toolchain-cache.sh check "$health_root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
-  bad "cache missing staging_dir/.prepared should be unhealthy"
-else
-  grep -q 'staging_dir/.prepared' /tmp/tc-health.err || bad "unhealthy cache did not name missing staging_dir/.prepared"
-  echo "  ok  missing staging_dir/.prepared is rejected"
-fi
+
+rm -f "$health_root/staging_dir/host/.prepared"
+expect_unhealthy "$health_root" 'staging_dir/host/.prepared' 'missing staging_dir/host/.prepared'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/host/stamp/.tools_compile_y"
+expect_unhealthy "$health_root" 'staging_dir/host/stamp/.tools_compile_*' 'missing tools compile stamp'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/toolchain-test/stamp/.gcc_final_installed"
+expect_unhealthy "$health_root" 'staging_dir/toolchain-*/stamp/.gcc_final_installed' 'missing gcc final stamp'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/host/share/aclocal/libtool.m4"
+expect_unhealthy "$health_root" 'libtool.m4' 'missing libtool.m4'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/host/bin/autoconf"
+expect_unhealthy "$health_root" 'staging_dir/host/bin/autoconf' 'missing autoconf'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
+expect_unhealthy "$health_root" 'staging_dir/toolchain-*/bin/*-gcc' 'missing cross-gcc'
+
+make_healthy_cache "$health_root"
 bash .github/scripts/check-toolchain-cache.sh discard "$health_root" >/tmp/tc-discard.out
 [ ! -e "$health_root/staging_dir/host" ] || bad "discard left staging_dir/host"
 [ ! -e "$health_root/staging_dir/toolchain-test" ] || bad "discard left staging_dir/toolchain-*"

@@ -6,6 +6,9 @@
 #   .github/workflows/openwrt-builder.yml
 #   .github/workflows/toolchain-builder.yml
 #
+# OpenWrt / OpenONU 的 $(STAGING_DIR) 是 staging_dir/target-<arch>_musl，
+# 不会在 staging_dir/ 根目录写 .prepared。完成戳在已缓存的 host / toolchain 目录里。
+#
 # 用法：
 #   check-toolchain-cache.sh check   [openwrt 目录]
 #   check-toolchain-cache.sh discard [openwrt 目录]
@@ -38,15 +41,36 @@ fail_item() {
 	FAILS+=("$item")
 }
 
+first_match() {
+	local pattern="$1"
+	local candidate
+	shopt -s nullglob
+	for candidate in $pattern; do
+		if [ -e "$candidate" ]; then
+			printf '%s\n' "$candidate"
+			shopt -u nullglob
+			return 0
+		fi
+	done
+	shopt -u nullglob
+	return 1
+}
+
 check_health() {
 	FAILS=()
 
-	if [ ! -e "$TOPDIR/staging_dir/.prepared" ]; then
-		fail_item "staging_dir/.prepared 不存在"
-	fi
 	if [ ! -e "$TOPDIR/staging_dir/host/.prepared" ]; then
 		fail_item "staging_dir/host/.prepared 不存在"
 	fi
+
+	if ! first_match "$TOPDIR/staging_dir/host/stamp/.tools_compile_*" >/dev/null; then
+		fail_item "staging_dir/host/stamp/.tools_compile_* 不存在"
+	fi
+
+	if ! first_match "$TOPDIR/staging_dir/toolchain-*/stamp/.gcc_final_installed" >/dev/null; then
+		fail_item "staging_dir/toolchain-*/stamp/.gcc_final_installed 不存在"
+	fi
+
 	if [ ! -f "$TOPDIR/staging_dir/host/share/aclocal/libtool.m4" ]; then
 		fail_item "staging_dir/host/share/aclocal/libtool.m4 不存在"
 	fi
@@ -93,7 +117,6 @@ check_health() {
 }
 
 discard_cache() {
-	rm -f "$TOPDIR/staging_dir/.prepared"
 	rm -rf "$TOPDIR/staging_dir/host"
 	rm -rf "$TOPDIR"/staging_dir/toolchain-*
 	rm -rf "$TOPDIR/build_dir/host"
