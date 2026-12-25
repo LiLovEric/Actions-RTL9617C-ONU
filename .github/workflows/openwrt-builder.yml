@@ -241,6 +241,7 @@ jobs:
         PROFILE: ${{ steps.verify.outputs.PROFILE }}
         RESOLVED_PROFILES: ${{ steps.verify.outputs.RESOLVED_PROFILES }}
         CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
+        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
       run: |
         cd openwrt
         # 清掉所有可能残留的 target / device 选择，再按本次核对结果写入。
@@ -347,6 +348,23 @@ jobs:
           if [ -e "$GITHUB_WORKSPACE/configs/plugins.config" ]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" .config "$GITHUB_WORKSPACE/configs/plugins.config"
           fi
+        fi
+
+        # OpenONU defaults KERNEL_RUST to y with a Rust toolchain. Kernel
+        # syncconfig then prompts for new Linux 7.4 Rust symbols and fails
+        # in CI. Keep kernel Rust off after defconfig / overlay re-merge.
+        if [ "$SOURCE_ID" = "openonu" ]; then
+          if grep -q "^CONFIG_KERNEL_RUST=y" .config; then
+            echo "::error::OpenONU 配置启用了 CONFIG_KERNEL_RUST，Linux 7.4 syncconfig 会因新符号失败"
+            grep -n "KERNEL_RUST\|RUST_TOOLCHAIN\|BUILD_BINDGEN\|USE_CBINDGEN\|USE_CORROSION" .config || true
+            exit 1
+          fi
+          if ! grep -q "^# CONFIG_KERNEL_RUST is not set" .config; then
+            echo "::error::OpenONU 配置没有关闭 CONFIG_KERNEL_RUST"
+            grep -n "KERNEL_RUST\|RUST_TOOLCHAIN" .config || true
+            exit 1
+          fi
+          echo "✅ OpenONU 已关闭内核 Rust（CONFIG_KERNEL_RUST）"
         fi
 
     - name: 校验关键包

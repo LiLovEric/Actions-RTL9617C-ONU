@@ -150,6 +150,7 @@ grep -q "daeuniverse/honk" diy-part1.sh || bad "diy-part1.sh missing daeuniverse
 grep -q "vernesong/OpenClash" diy-part1.sh || bad "diy-part1.sh missing OpenClash"
 grep -q "luci-app-adguardhome-lite" diy-part1.sh || bad "diy-part1.sh missing AdGuard Home Lite"
 grep -q "configs/plugins.config" .github/workflows/openwrt-builder.yml || bad "firmware workflow does not merge plugins.config"
+grep -q "CONFIG_KERNEL_RUST" .github/workflows/openwrt-builder.yml || bad "firmware workflow does not assert OpenONU kernel Rust stays off"
 
 note "IPTV playlist packaging without diy-part2.sh"
 [ ! -e diy-part2.sh ] || bad "diy-part2.sh should be removed"
@@ -222,6 +223,15 @@ for pkg in luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
            luci-app-openclash luci-app-adguardhome-lite luci-app-honk luci; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" "$openonu_cfg" || bad "OpenONU merge missing kept package $pkg"
 done
+grep -q "^CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$openonu_cfg" || bad "OpenONU merge missing prebuilt Rust toolchain"
+for sym in KERNEL_RUST BUILD_BINDGEN USE_CBINDGEN USE_CORROSION \
+           RUST_TOOLCHAIN_NONE RUST_TOOLCHAIN_BUILD RUST_PREFER_DYNAMIC; do
+  grep -q "^# CONFIG_${sym} is not set" configs/openonu.config || bad "openonu.config does not disable ${sym}"
+  grep -q "^# CONFIG_${sym} is not set" "$openonu_cfg" || bad "OpenONU merge does not disable ${sym}"
+  if grep -q "^CONFIG_${sym}=y" "$openonu_cfg"; then
+    bad "OpenONU merge still enables ${sym}"
+  fi
+done
 banned_count=0
 while IFS= read -r raw; do
   pkg="${raw%%#*}"
@@ -250,6 +260,14 @@ bash .github/scripts/merge-config.sh "$probe" "$tmpdir/disable-upnp.config"
 grep -q "^# CONFIG_PACKAGE_luci-app-upnp is not set" "$probe" || bad "merge-config did not apply disable lines"
 if grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" "$probe"; then
   bad "merge-config left luci-app-upnp enabled after disable"
+fi
+# defconfig can revive KERNEL_RUST; the OpenONU overlay must turn it back off.
+rust_probe="$tmpdir/kernel-rust-probe.config"
+printf 'CONFIG_KERNEL_RUST=y\nCONFIG_BUILD_BINDGEN=y\n' > "$rust_probe"
+bash .github/scripts/merge-config.sh "$rust_probe" configs/openonu.config
+grep -q "^# CONFIG_KERNEL_RUST is not set" "$rust_probe" || bad "OpenONU overlay did not disable revived KERNEL_RUST"
+if grep -q "^CONFIG_KERNEL_RUST=y" "$rust_probe"; then
+  bad "OpenONU overlay left KERNEL_RUST enabled after disable"
 fi
 rm -rf "$tmpdir"
 echo "  ok  all three overlays inherit the shared plugin set"
