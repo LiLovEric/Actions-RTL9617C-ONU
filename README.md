@@ -1,7 +1,3 @@
-# Actions-RTL9617C-ONU
-
-用 GitHub Actions 编译 **Realtek RTL9617C（Taurus）** 光猫（ONU）固件。仓库结构参照 [`LiLovEric/Actions-OpenWrt-RTL9617C`](https://github.com/LiLovEric/Actions-OpenWrt-RTL9617C)，起步机型为 **友华 PT1500-H10** 与 **友华 PT1500-H01**。
-
 编译时可选择：
 
 - 源码仓库
@@ -105,21 +101,6 @@ OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。OpenONU 在选
 | `configs/*.config` | 按源码叠加的主题和平台差异；OpenONU overlay 同时关闭上游额外 LuCI 应用 |
 | `diy-part1.sh` | feeds 前拉取 OpenClash / Honk / AdGuard Home Lite |
 | `files/www/iptv.m3u8` | 打进固件的 IPTV 列表；构建时由 workflow 校验 |
-
----
-
-## 致谢
-
-- [LiLovEric/Actions-OpenWrt-RTL9617C](https://github.com/LiLovEric/Actions-OpenWrt-RTL9617C) —— 本仓库参照的 Actions 模板
-- [lyq1996/rtl9617c-openwrt](https://github.com/lyq1996/rtl9617c-openwrt)
-- [crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)
-- [OpenONU/OpenONU](https://github.com/OpenONU/OpenONU)
-- [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)
-- [daeuniverse/honk](https://github.com/daeuniverse/honk) / [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)
-- [vernesong/OpenClash](https://github.com/vernesong/OpenClash)
-- [Ozero-top/luci-app-adguardhome-lite](https://github.com/Ozero-top/luci-app-adguardhome-lite)
-
-## License
 
 [MIT](./LICENSE)
 
