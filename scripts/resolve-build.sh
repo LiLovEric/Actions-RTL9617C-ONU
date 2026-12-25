@@ -48,21 +48,21 @@ plan() {
 			repo_url="https://github.com/lyq1996/rtl9617c-openwrt"
 			default_branch="refactor"
 			source_id="lyq1996"
-			config_overlay="configs/lyq1996.config"
+			config_overlay="configs/sources/lyq1996.config"
 			kernel_hint="6.18"
 			;;
 		crysister/rtl9617c-immortalwrt)
 			repo_url="https://github.com/crysister/rtl9617c-immortalwrt"
 			default_branch="master"
 			source_id="crysister"
-			config_overlay="configs/crysister.config"
+			config_overlay="configs/sources/crysister.config"
 			kernel_hint="6.18"
 			;;
 		OpenONU/OpenONU)
 			repo_url="https://github.com/OpenONU/OpenONU"
 			default_branch="main"
 			source_id="openonu"
-			config_overlay="configs/openonu.config"
+			config_overlay="configs/sources/openonu.config"
 			kernel_hint="7.4"
 			;;
 		*)

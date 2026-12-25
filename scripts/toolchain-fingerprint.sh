@@ -5,6 +5,7 @@
 # ⚠ 这个脚本被两个 workflow 共用：
 #     .github/workflows/toolchain-builder.yml   （独立编工具链）
 #     .github/workflows/openwrt-builder.yml     （编固件）
+#     .github/actions/toolchain-cache           （恢复 / 保存缓存）
 #   两边必须用同一份算法，否则 cache key 对不上，工具链永远命中不了。
 #   —— 所以千万不要把这段逻辑复制进 yml 里，只改这里。
 #

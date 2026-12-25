@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# diy-part1.sh — 在 feeds update 之前运行，cwd = openwrt 根目录
+# install-plugins.sh — 在 feeds update 之前运行，cwd = openwrt 根目录
 #
 # 三份源码共用这一份脚本，拉取同一套模板插件：
 #   OpenClash / AdGuard Home Lite / Honk
@@ -11,7 +11,7 @@
 set -o pipefail
 
 echo "=========================================="
-echo "拉取模板插件 (diy-part1.sh - RTL9617C ONU)"
+echo "拉取模板插件 (install-plugins.sh - RTL9617C ONU)"
 echo "=========================================="
 
 # 修复部分上游 image/Makefile 里的 conntrack-tools 包名
@@ -156,5 +156,5 @@ if [ "$ADD_ADGUARDHOME_LITE" = "true" ] && [ ! -f "$PKG_DIR/luci-app-adguardhome
 fi
 
 echo "=========================================="
-echo "diy-part1.sh 完成"
+echo "install-plugins.sh 完成"
 echo "=========================================="

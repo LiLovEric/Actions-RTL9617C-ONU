@@ -45,4 +45,4 @@ jobs:
           VALIDATE_REQUIRE_TREES: '1'
           VALIDATE_PLUGIN_SOURCES: '1'
         run: |
-          bash .github/scripts/validate-local.sh
+          bash scripts/validate-local.sh

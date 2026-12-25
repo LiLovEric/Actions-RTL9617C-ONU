@@ -1,9 +1,6 @@
 #
 # 单独编译工具链（不编固件）
 #
-# 与固件构建共用 .github/scripts/toolchain-fingerprint.sh，并在指纹前加上
-# 源码短名，避免三份上游的工具链缓存互相覆盖。
-#
 name: Toolchain Builder
 
 on:
@@ -54,17 +51,26 @@ jobs:
         ref: ${{ github.head_ref || github.ref_name }}
         fetch-depth: 1
 
-    - name: 解析源码
-      id: plan
-      run: |
-        bash "$GITHUB_WORKSPACE/.github/scripts/resolve-build.sh" plan \
-          "$SOURCE" "$INPUT_BRANCH" "PT1500-H10"
+    - name: 编译环境准备
+      uses: ./.github/actions/build-env
+      with:
+        tz: ${{ env.TZ }}
+
+    - name: 准备源码与配置
+      id: prepare
+      uses: ./.github/actions/prepare-source
+      with:
+        source: ${{ env.SOURCE }}
+        branch: ${{ env.INPUT_BRANCH }}
+        model: PT1500-H10
+        config_file: auto
+        install_files: 'false'
 
     - name: 参数自检
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        REPO_URL: ${{ steps.plan.outputs.REPO_URL }}
-        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
+        REPO_URL: ${{ steps.prepare.outputs.REPO_URL }}
+        REPO_BRANCH: ${{ steps.prepare.outputs.REPO_BRANCH }}
       run: |
         echo "=========================================="
         echo "工具链编译参数"
@@ -74,8 +80,8 @@ jobs:
         echo "当前分支: ${GITHUB_REF_NAME}"
         echo "Runner  : $(lsb_release -ds 2>/dev/null || echo unknown)"
         echo "=========================================="
-        if [ ! -e "configs/rtl9617c.config" ]; then
-          echo "::error::找不到 configs/rtl9617c.config —— 无法确定基准配置"
+        if [ ! -e "configs/base.config" ]; then
+          echo "::error::找不到 configs/base.config —— 无法确定基准配置"
           exit 1
         fi
 
@@ -87,160 +93,38 @@ jobs:
           echo "::warning::当前分支不是默认分支 —— cache 只对 ${GITHUB_REF_NAME} 可见，其他分支（含 ${DEFAULT_BRANCH}）用不上。想让大家共用，请在 ${DEFAULT_BRANCH} 上跑。"
         fi
 
-    - name: 编译环境准备
-      uses: ./.github/actions/build-env
-      with:
-        tz: ${{ env.TZ }}
-
-    - name: Clone source code
-      working-directory: /workdir
-      env:
-        REPO_URL: ${{ steps.plan.outputs.REPO_URL }}
-        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
-      run: |
-        git clone --single-branch -b "$REPO_BRANCH" "$REPO_URL" openwrt
-        cd openwrt
-        echo "上游提交: $(git rev-parse --short HEAD)"
-        git log -1 --pretty=format:'  日期: %ci%n  标题: %s%n'
-
-    - name: 核对源码目标
-      id: verify
-      run: |
-        bash "$GITHUB_WORKSPACE/.github/scripts/resolve-build.sh" verify \
-          /workdir/openwrt "PT1500-H10"
-
-    - name: Load feeds
-      env:
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-      run: |
-        cd /workdir/openwrt
-        ./scripts/feeds update -a
-        if [ "$SOURCE_ID" = "openonu" ] && [ -f scripts/patch-feeds.py ]; then
-          python3 scripts/patch-feeds.py --strict
-          ./scripts/feeds update -i
-        fi
-        if [ -f feeds/rtl9617c/.gitmodules ]; then
-          (cd feeds/rtl9617c && git submodule update --init --recursive)
-        fi
-        ./scripts/feeds install -a
-        if [ -d feeds/rtl9617c ]; then
-          ./scripts/feeds install -a -f -p rtl9617c
-        fi
-
-    - name: 载入基准配置
-      env:
-        TARGET: ${{ steps.verify.outputs.TARGET }}
-        SUBTARGET: ${{ steps.verify.outputs.SUBTARGET }}
-        CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
-      run: |
-        cd /workdir/openwrt
-        cat "$GITHUB_WORKSPACE/configs/rtl9617c.config" > .config
-        if [ -n "$CONFIG_OVERLAY" ] && [ -e "$GITHUB_WORKSPACE/$CONFIG_OVERLAY" ]; then
-          bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" .config "$GITHUB_WORKSPACE/$CONFIG_OVERLAY"
-        fi
-        {
-          echo "CONFIG_TARGET_${TARGET}=y"
-          echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
-          echo "CONFIG_TARGET_MULTI_PROFILE=y"
-          echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
-          echo "CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_youhua_pt1500_h10_2p5g=y"
-        } >> .config
-        echo "✅ 已载入基准配置并锁定 ${TARGET}/${SUBTARGET}"
-        make defconfig
-        echo "--- 工具链参数 ---"
-        grep -E "^CONFIG_(GCC_VERSION|BINUTILS_VERSION|LIBC|TARGET_SUFFIX|ARCH|CPU_TYPE)=" .config
-
-    - name: 计算工具链指纹
+    - name: 恢复工具链缓存
       id: tc
-      env:
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-      run: |
-        bash "$GITHUB_WORKSPACE/.github/scripts/toolchain-fingerprint.sh" /workdir/openwrt
-        FP=$(bash "$GITHUB_WORKSPACE/.github/scripts/toolchain-fingerprint.sh" /workdir/openwrt | awk -F= '/^指纹=/{print $2}')
-        echo "fingerprint=${SOURCE_ID}-${FP}" >> "$GITHUB_OUTPUT"
+      uses: ./.github/actions/toolchain-cache
+      with:
+        phase: restore
+        source_id: ${{ steps.prepare.outputs.SOURCE_ID }}
+        reuse: ${{ env.FORCE_REBUILD == 'true' && 'false' || 'true' }}
 
-    - name: 检查是否已有缓存
+    - name: 决定是否编译工具链
       id: check
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         KEY="toolchain-v4-${{ steps.tc.outputs.fingerprint }}"
+        HIT="${{ steps.tc.outputs.cache_hit }}"
+        HEALTH="${{ steps.tc.outputs.healthy }}"
         echo "要查的 key: $KEY"
 
         if [ "$FORCE_REBUILD" = "true" ]; then
           echo "::notice::已选择强制重编，跳过缓存检查"
           echo "need_build=true" >> "$GITHUB_OUTPUT"
-          exit 0
-        fi
-
-        CNT=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" \
-                -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/caches?key=${KEY}&per_page=100" \
-              | jq -r --arg k "$KEY" '[.actions_caches[]? | select(.key == $k)] | length')
-
-        if [ "${CNT:-0}" -gt 0 ]; then
+        elif [ "$HIT" = "true" ] && [ "$HEALTH" != "false" ]; then
           echo "::notice::缓存已存在（$KEY），无需重编。要强制重编请把 force_rebuild 选成 true"
           echo "need_build=false" >> "$GITHUB_OUTPUT"
         else
-          echo "::notice::没有找到缓存，开始编译工具链"
+          echo "::notice::没有可用缓存，开始编译工具链"
           echo "need_build=true" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: 恢复工具链缓存
-      id: restore
-      uses: actions/cache/restore@v5
-      with:
-        path: |
-          /workdir/openwrt/staging_dir/host
-          /workdir/openwrt/staging_dir/toolchain-*
-          /workdir/openwrt/build_dir/toolchain-*
-          /workdir/openwrt/build_dir/host
-        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
-
-    - name: 修正缓存时间戳
-      if: steps.restore.outputs.cache-matched-key != ''
-      run: |
-        cd /workdir/openwrt
-        DIRS="staging_dir/host build_dir/host"
-        for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
-
-        FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
-        echo "戳记统一推到: ${FUT}"
-
-        find $DIRS -type f ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' \
-          ! -name '.prepared*' ! -name '.installed*' -exec touch -h {} + 2>/dev/null || true
-
-        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
-             -o -name '.prepared*' -o -name '.installed*' \) \
-          -exec touch -h -d "$FUT" {} + 2>/dev/null || true
-
-        if [ -e staging_dir/host/.prepared ]; then
-          touch -h -d "$FUT" staging_dir/host/.prepared
-          echo "✅ 已推到未来: staging_dir/host/.prepared"
-        else
-          echo "::warning::staging_dir/host/.prepared 不存在（tools 大概没编完过）"
-        fi
-
-    - name: 检查恢复的工具链缓存
-      id: tc_health
-      if: steps.restore.outputs.cache-matched-key != ''
-      run: |
-        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
-        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
-          echo "healthy=true" >> "$GITHUB_OUTPUT"
-          echo "✅ 恢复的工具链缓存通过健康检查"
-          echo "$OUT"
-        else
-          echo "healthy=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::恢复的工具链缓存不健康，已丢弃并改为从头编译。失败项: ${OUT}"
-          bash "$CHECK" discard /workdir/openwrt
         fi
 
     - name: 编译工具链
       id: build
-      if: steps.check.outputs.need_build == 'true' || steps.tc_health.outputs.healthy == 'false'
+      if: steps.check.outputs.need_build == 'true'
       env:
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+        SOURCE_ID: ${{ steps.prepare.outputs.SOURCE_ID }}
       run: |
         cd /workdir/openwrt
         echo "开始编译 tools/ + toolchain/（$(nproc) 线程）"
@@ -261,37 +145,23 @@ jobs:
           echo "::error::没找到 .gcc_final_installed，工具链可能没编完整，不保存缓存"
           exit 1
         fi
-        echo "✅ 完成戳: $STAMP"
-
-    - name: 检查工具链缓存是否可保存
-      id: tc_ready
-      if: always() && steps.tc.outcome == 'success' && steps.tc.outputs.fingerprint != ''
-      run: |
-        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
-        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "✅ 工具链完整，允许写入 toolchain-v4 缓存"
-          echo "$OUT"
-        else
-          echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::工具链不完整或已损坏，跳过保存 toolchain-v4 缓存。失败项: ${OUT}"
-        fi
+        echo "完成戳: $STAMP"
 
     - name: 保存工具链缓存
       id: save
       if: >-
         always()
-        && steps.tc_ready.outputs.ready == 'true'
+        && steps.tc.outcome == 'success'
+        && steps.tc.outputs.fingerprint != ''
         && steps.build.outcome != 'failure'
-        && (steps.restore.outputs.cache-hit != 'true' || steps.tc_health.outputs.healthy == 'false')
-      uses: actions/cache/save@v5
+      uses: ./.github/actions/toolchain-cache
       with:
-        path: |
-          /workdir/openwrt/staging_dir/host
-          /workdir/openwrt/staging_dir/toolchain-*
-          /workdir/openwrt/build_dir/toolchain-*
-          /workdir/openwrt/build_dir/host
-        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
+        phase: save
+        source_id: ${{ steps.prepare.outputs.SOURCE_ID }}
+        reuse: 'true'
+        fingerprint: ${{ steps.tc.outputs.fingerprint }}
+        cache_hit: ${{ steps.tc.outputs.cache_hit }}
+        healthy: ${{ steps.tc.outputs.healthy }}
 
     - name: 结果汇总
       if: always()

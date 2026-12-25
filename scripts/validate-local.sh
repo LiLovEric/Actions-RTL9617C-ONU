@@ -2,7 +2,7 @@
 # Local / CI checks that do not compile firmware.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 fail=0
@@ -16,7 +16,7 @@ while IFS= read -r -d '' f; do
   else
     echo "  ok  $f"
   fi
-done < <(find . -path './.git' -prune -o -type f \( -name '*.sh' -o -path './diy-part*.sh' \) -print0)
+done < <(find . -path './.git' -prune -o -type f -name '*.sh' -print0)
 
 note "python yaml parse"
 python3 - <<'PY'
@@ -27,7 +27,10 @@ except ImportError:
     sys.stderr.write("PyYAML is required\n")
     sys.exit(1)
 
-files = list(pathlib.Path(".github").rglob("*.yml")) + list(pathlib.Path(".github").rglob("*.yaml"))
+files = (
+    list(pathlib.Path(".github").rglob("*.yml"))
+    + list(pathlib.Path(".github").rglob("*.yaml"))
+)
 if not files:
     sys.stderr.write("no workflow yaml found\n")
     sys.exit(1)
@@ -38,6 +41,21 @@ for p in files:
         sys.stderr.write(f"{p} did not parse to a mapping\n")
         sys.exit(1)
     print(f"  ok  {p}")
+
+for action in (
+    ".github/actions/build-env/action.yml",
+    ".github/actions/prepare-source/action.yml",
+    ".github/actions/toolchain-cache/action.yml",
+):
+    data = yaml.safe_load(pathlib.Path(action).read_text())
+    runs = data.get("runs") or {}
+    if runs.get("using") != "composite":
+        sys.stderr.write(f"{action} is not a composite action\n")
+        sys.exit(1)
+    if not runs.get("steps"):
+        sys.stderr.write(f"{action} has no steps\n")
+        sys.exit(1)
+    print(f"  ok  composite {action}")
 PY
 
 note "workflow_dispatch inputs"
@@ -71,21 +89,21 @@ PY
 note "resolve-build plan"
 for src in lyq1996/rtl9617c-openwrt crysister/rtl9617c-immortalwrt OpenONU/OpenONU; do
   for model in PT1500-H10 PT1500-H01 all; do
-    out=$(bash .github/scripts/resolve-build.sh plan "$src" auto "$model")
+    out=$(bash scripts/resolve-build.sh plan "$src" auto "$model")
     echo "$out" | grep -q "^SOURCE=${src}$" || bad "plan source $src"
     echo "$out" | grep -q "^MODEL=" || bad "plan model $model"
-    echo "$out" | grep -q "^CONFIG_OVERLAY=configs/" || bad "plan overlay $src"
+    echo "$out" | grep -q "^CONFIG_OVERLAY=configs/sources/" || bad "plan overlay $src"
     if echo "$out" | grep -q "^ADD_TEMPLATE_PLUGINS="; then
       bad "plan should not gate plugins per source ($src)"
     fi
   done
 done
-if bash .github/scripts/resolve-build.sh plan "not-a-source" auto PT1500-H10 >/tmp/plan-bad.out 2>/tmp/plan-bad.err; then
+if bash scripts/resolve-build.sh plan "not-a-source" auto PT1500-H10 >/tmp/plan-bad.out 2>/tmp/plan-bad.err; then
   bad "unknown source should fail"
 else
   echo "  ok  unknown source rejected"
 fi
-if bash .github/scripts/resolve-build.sh plan lyq1996/rtl9617c-openwrt auto TYFZA1 >/tmp/plan-bad.out 2>/tmp/plan-bad.err; then
+if bash scripts/resolve-build.sh plan lyq1996/rtl9617c-openwrt auto TYFZA1 >/tmp/plan-bad.out 2>/tmp/plan-bad.err; then
   bad "unsupported model should fail"
 else
   echo "  ok  unsupported model rejected"
@@ -102,11 +120,11 @@ verify_tree() {
     echo "  skip $label (tree not cloned at $dir)"
     return 0
   fi
-  bash .github/scripts/resolve-build.sh verify "$dir" PT1500-H10 >/tmp/verify.out
+  bash scripts/resolve-build.sh verify "$dir" PT1500-H10 >/tmp/verify.out
   grep -q "youhua_pt1500_h10_2p5g" /tmp/verify.out || bad "$label H10 mapping"
-  bash .github/scripts/resolve-build.sh verify "$dir" PT1500-H01 >/tmp/verify.out
+  bash scripts/resolve-build.sh verify "$dir" PT1500-H01 >/tmp/verify.out
   grep -q "youhua_pt1500_h01_2p5g" /tmp/verify.out || bad "$label H01 mapping"
-  bash .github/scripts/resolve-build.sh verify "$dir" all >/tmp/verify.out
+  bash scripts/resolve-build.sh verify "$dir" all >/tmp/verify.out
   echo "  ok  $label supports PT1500-H10 and PT1500-H01"
 }
 
@@ -122,7 +140,7 @@ define Device/tianyi_tyfza1_2p5g
   DEVICE_MODEL := TYFZA1
 endef
 EOF
-if bash .github/scripts/resolve-build.sh verify "$fake" PT1500-H01 >/tmp/verify-miss.out 2>/tmp/verify-miss.err; then
+if bash scripts/resolve-build.sh verify "$fake" PT1500-H01 >/tmp/verify-miss.out 2>/tmp/verify-miss.err; then
   bad "missing PT1500-H01 should fail"
 else
   grep -q "不支持机型 PT1500-H01" /tmp/verify-miss.err || bad "missing model error text"
@@ -135,42 +153,55 @@ for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" configs/plugins.config || bad "plugins.config missing $pkg"
 done
 grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" configs/plugins.config || bad "plugins.config missing kernel BTF for honk"
-for overlay in configs/lyq1996.config configs/crysister.config configs/openonu.config; do
+for overlay in configs/sources/lyq1996.config configs/sources/crysister.config configs/sources/openonu.config; do
   if grep -q "CONFIG_PACKAGE_luci-app-openclash" "$overlay" \
      || grep -q "CONFIG_PACKAGE_honk" "$overlay" \
      || grep -q "CONFIG_PACKAGE_luci-app-adguardhome-lite" "$overlay"; then
     bad "$overlay should not carry the shared plugin set"
   fi
 done
-if grep -q "ADD_TEMPLATE_PLUGINS" diy-part1.sh .github/scripts/resolve-build.sh .github/workflows/openwrt-builder.yml; then
+if grep -q "ADD_TEMPLATE_PLUGINS" scripts/install-plugins.sh scripts/resolve-build.sh \
+     .github/workflows/openwrt-builder.yml .github/actions/prepare-source/action.yml; then
   bad "plugin integration is still gated per source"
 fi
-grep -q "kenzok8/openwrt-honk" diy-part1.sh || bad "diy-part1.sh missing kenzok8/openwrt-honk"
-grep -q "daeuniverse/honk" diy-part1.sh || bad "diy-part1.sh missing daeuniverse/honk"
-grep -q "vernesong/OpenClash" diy-part1.sh || bad "diy-part1.sh missing OpenClash"
-grep -q "luci-app-adguardhome-lite" diy-part1.sh || bad "diy-part1.sh missing AdGuard Home Lite"
-grep -q "configs/plugins.config" .github/workflows/openwrt-builder.yml || bad "firmware workflow does not merge plugins.config"
-grep -q "CONFIG_KERNEL_RUST" .github/workflows/openwrt-builder.yml || bad "firmware workflow does not assert OpenONU kernel Rust stays off"
+grep -q "kenzok8/openwrt-honk" scripts/install-plugins.sh || bad "install-plugins.sh missing kenzok8/openwrt-honk"
+grep -q "daeuniverse/honk" scripts/install-plugins.sh || bad "install-plugins.sh missing daeuniverse/honk"
+grep -q "vernesong/OpenClash" scripts/install-plugins.sh || bad "install-plugins.sh missing OpenClash"
+grep -q "luci-app-adguardhome-lite" scripts/install-plugins.sh || bad "install-plugins.sh missing AdGuard Home Lite"
+grep -q "configs/plugins.config" .github/actions/prepare-source/action.yml || bad "prepare-source does not merge plugins.config"
+grep -q "CONFIG_KERNEL_RUST" .github/actions/prepare-source/action.yml || bad "prepare-source does not assert OpenONU kernel Rust stays off"
+if grep -q "^CONFIG_USE_RUST_TOOLCHAIN=y" configs/base.config; then
+  bad "base.config still enables CONFIG_USE_RUST_TOOLCHAIN"
+fi
 
 note "IPTV playlist packaging without diy-part2.sh"
 [ ! -e diy-part2.sh ] || bad "diy-part2.sh should be removed"
-for f in README.md diy-part1.sh \
+[ ! -e diy-part1.sh ] || bad "diy-part1.sh should be renamed to scripts/install-plugins.sh"
+[ ! -e .config ] || bad "legacy root .config should be removed"
+[ ! -e configs/rtl9617c.config ] || bad "configs/rtl9617c.config should be merged into configs/base.config"
+[ ! -e configs/release.config ] || bad "configs/release.config should be merged into configs/base.config"
+for f in README.md scripts/install-plugins.sh \
          .github/workflows/openwrt-builder.yml \
          .github/workflows/toolchain-builder.yml \
-         .github/workflows/validate.yml; do
-  if grep -q -e 'diy-part2' -e 'DIY_P2_SH' "$f"; then
-    bad "$f still references diy-part2.sh"
+         .github/workflows/validate.yml \
+         .github/actions/prepare-source/action.yml; do
+  if grep -q -e 'diy-part2' -e 'DIY_P2_SH' -e 'diy-part1' -e 'DIY_P1_SH' "$f"; then
+    bad "$f still references diy-part scripts"
+  fi
+  if grep -q -e '\.github/scripts/' -e 'configs/rtl9617c.config' -e 'configs/release.config' \
+       -e 'required-packages' "$f"; then
+    bad "$f still references the old layout"
   fi
 done
 grep -q 'files/www/iptv.m3u8' .github/workflows/openwrt-builder.yml || bad "firmware workflow does not check files/www/iptv.m3u8"
 grep -q '#EXTM3U' .github/workflows/openwrt-builder.yml || bad "firmware workflow does not validate the IPTV playlist header"
-grep -q 'mv files openwrt/files' .github/workflows/openwrt-builder.yml || bad "firmware workflow no longer packages files/ into the firmware"
+grep -q 'files' .github/actions/prepare-source/action.yml || bad "prepare-source no longer packages files/ into the firmware"
 if grep -q 'config_generate' .github/workflows/openwrt-builder.yml \
    || grep -q 'option timezone' .github/workflows/openwrt-builder.yml; then
   bad "firmware workflow still rewrites the default timezone"
 fi
 head -n 1 files/www/iptv.m3u8 | grep -q '^#EXTM3U' || bad "files/www/iptv.m3u8 is missing the #EXTM3U header"
-echo "  ok  IPTV playlist stays packaged; workflow checks it; diy-part2.sh is gone"
+echo "  ok  IPTV playlist stays packaged; workflow checks it; diy-part scripts are gone"
 
 python3 - <<'PY'
 import pathlib, sys
@@ -180,14 +211,10 @@ needed = {
     "honk",
     "luci-app-honk",
 }
-for name in (
-    ".github/required-packages-lyq1996.txt",
-    ".github/required-packages-crysister.txt",
-    ".github/required-packages-openonu.txt",
-):
-    pkgs = set()
-    banned = set()
-    for raw in pathlib.Path(name).read_text().splitlines():
+
+def load(path):
+    pkgs, banned = set(), set()
+    for raw in pathlib.Path(path).read_text().splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
@@ -195,20 +222,31 @@ for name in (
             banned.add(line[1:])
         else:
             pkgs.add(line)
-    missing = needed - pkgs
-    blocked = needed & banned
-    if missing or blocked:
-        sys.stderr.write(f"{name} plugin mismatch missing={sorted(missing)} banned={sorted(blocked)}\n")
+    return pkgs, banned
+
+base_pkgs, base_banned = load("configs/checks/base.txt")
+missing = needed - base_pkgs
+blocked = needed & base_banned
+if missing or blocked:
+    sys.stderr.write(f"configs/checks/base.txt plugin mismatch missing={sorted(missing)} banned={sorted(blocked)}\n")
+    sys.exit(1)
+print(f"  ok  configs/checks/base.txt requires {sorted(needed)}")
+
+for source in ("lyq1996", "crysister", "openonu"):
+    pkgs, banned = load(f"configs/checks/{source}.txt")
+    overlap = (pkgs | banned) & (base_pkgs | base_banned)
+    if overlap:
+        sys.stderr.write(f"configs/checks/{source}.txt repeats shared entries: {sorted(overlap)}\n")
         sys.exit(1)
-    print(f"  ok  {name} requires {sorted(needed)}")
+    print(f"  ok  configs/checks/{source}.txt only keeps source-specific deltas")
 PY
 
 note "merged auto config includes shared plugins"
 tmpdir=$(mktemp -d)
-for overlay in configs/lyq1996.config configs/crysister.config configs/openonu.config; do
+for overlay in configs/sources/lyq1996.config configs/sources/crysister.config configs/sources/openonu.config; do
   cfg="$tmpdir/$(basename "$overlay")"
-  cat configs/rtl9617c.config > "$cfg"
-  bash .github/scripts/merge-config.sh "$cfg" "$overlay" configs/plugins.config configs/release.config
+  cat configs/base.config > "$cfg"
+  bash scripts/merge-config.sh "$cfg" configs/plugins.config "$overlay"
   for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
     grep -q "^CONFIG_PACKAGE_${pkg}=y" "$cfg" || bad "$(basename "$overlay") merge missing $pkg"
   done
@@ -217,8 +255,8 @@ done
 
 note "OpenONU extra LuCI apps stay disabled"
 openonu_cfg="$tmpdir/openonu-trim.config"
-cat configs/rtl9617c.config > "$openonu_cfg"
-bash .github/scripts/merge-config.sh "$openonu_cfg" configs/openonu.config configs/plugins.config configs/release.config
+cat configs/base.config > "$openonu_cfg"
+bash scripts/merge-config.sh "$openonu_cfg" configs/plugins.config configs/sources/openonu.config
 for pkg in luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
            luci-app-openclash luci-app-adguardhome-lite luci-app-honk luci; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" "$openonu_cfg" || bad "OpenONU merge missing kept package $pkg"
@@ -226,7 +264,7 @@ done
 grep -q "^CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$openonu_cfg" || bad "OpenONU merge missing prebuilt Rust toolchain"
 for sym in KERNEL_RUST BUILD_BINDGEN USE_CBINDGEN USE_CORROSION \
            RUST_TOOLCHAIN_NONE RUST_TOOLCHAIN_BUILD RUST_PREFER_DYNAMIC; do
-  grep -q "^# CONFIG_${sym} is not set" configs/openonu.config || bad "openonu.config does not disable ${sym}"
+  grep -q "^# CONFIG_${sym} is not set" configs/sources/openonu.config || bad "openonu.config does not disable ${sym}"
   grep -q "^# CONFIG_${sym} is not set" "$openonu_cfg" || bad "OpenONU merge does not disable ${sym}"
   if grep -q "^CONFIG_${sym}=y" "$openonu_cfg"; then
     bad "OpenONU merge still enables ${sym}"
@@ -247,16 +285,16 @@ while IFS= read -r raw; do
       grep -q "^# CONFIG_PACKAGE_${q} is not set" "$openonu_cfg" || bad "OpenONU merge does not disable $q"
       ;;
   esac
-done < .github/required-packages-openonu.txt
+done < <(cat configs/checks/base.txt configs/checks/openonu.txt)
 [ "$banned_count" -gt 0 ] || bad "OpenONU required-packages list has no banned LuCI apps"
-if grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-iptv-v2=y" configs/openonu.config; then
+if grep -q "^CONFIG_PACKAGE_luci-app-rtl9617c-iptv-v2=y" configs/sources/openonu.config; then
   bad "openonu.config still enables luci-app-rtl9617c-iptv-v2"
 fi
 # merge-config must honor disable lines from overlays
 probe="$tmpdir/merge-probe.config"
 printf 'CONFIG_PACKAGE_luci-app-upnp=y\n' > "$probe"
 printf '# CONFIG_PACKAGE_luci-app-upnp is not set\n' > "$tmpdir/disable-upnp.config"
-bash .github/scripts/merge-config.sh "$probe" "$tmpdir/disable-upnp.config"
+bash scripts/merge-config.sh "$probe" "$tmpdir/disable-upnp.config"
 grep -q "^# CONFIG_PACKAGE_luci-app-upnp is not set" "$probe" || bad "merge-config did not apply disable lines"
 if grep -q "^CONFIG_PACKAGE_luci-app-upnp=y" "$probe"; then
   bad "merge-config left luci-app-upnp enabled after disable"
@@ -264,7 +302,7 @@ fi
 # defconfig can revive KERNEL_RUST; the OpenONU overlay must turn it back off.
 rust_probe="$tmpdir/kernel-rust-probe.config"
 printf 'CONFIG_KERNEL_RUST=y\nCONFIG_BUILD_BINDGEN=y\n' > "$rust_probe"
-bash .github/scripts/merge-config.sh "$rust_probe" configs/openonu.config
+bash scripts/merge-config.sh "$rust_probe" configs/sources/openonu.config
 grep -q "^# CONFIG_KERNEL_RUST is not set" "$rust_probe" || bad "OpenONU overlay did not disable revived KERNEL_RUST"
 if grep -q "^CONFIG_KERNEL_RUST=y" "$rust_probe"; then
   bad "OpenONU overlay left KERNEL_RUST enabled after disable"
@@ -286,24 +324,32 @@ if [ "${VALIDATE_PLUGIN_SOURCES:-0}" = "1" ]; then
   [ -f "$plugdir/agh/src/luci-app-adguardhome-lite/Makefile" ] || bad "AdGuard Home Lite layout changed"
   git clone --depth 1 -b master https://github.com/kenzok8/small "$plugdir/small"
   [ -f "$plugdir/small/v2ray-geodata/Makefile" ] || bad "kenzok8/small missing v2ray-geodata"
-  echo "  ok  plugin source trees still match diy-part1.sh"
+  echo "  ok  plugin source trees still match install-plugins.sh"
   rm -rf "$plugdir"
 fi
 
 note "required files"
 for f in \
   README.md LICENSE \
-  configs/rtl9617c.config configs/plugins.config \
-  configs/lyq1996.config configs/crysister.config configs/openonu.config \
-  diy-part1.sh files/www/iptv.m3u8 \
+  configs/base.config configs/plugins.config \
+  configs/sources/lyq1996.config configs/sources/crysister.config configs/sources/openonu.config \
+  configs/checks/base.txt configs/checks/lyq1996.txt configs/checks/crysister.txt configs/checks/openonu.txt \
+  scripts/install-plugins.sh scripts/resolve-build.sh scripts/merge-config.sh \
+  scripts/toolchain-fingerprint.sh scripts/check-toolchain-cache.sh scripts/validate-local.sh \
+  files/www/iptv.m3u8 \
   .github/workflows/openwrt-builder.yml \
   .github/workflows/toolchain-builder.yml \
-  .github/scripts/check-toolchain-cache.sh
+  .github/workflows/validate.yml \
+  .github/actions/build-env/action.yml \
+  .github/actions/prepare-source/action.yml \
+  .github/actions/toolchain-cache/action.yml
 do
   [ -e "$f" ] || bad "missing $f"
 done
+[ ! -d .github/scripts ] || bad ".github/scripts should be moved to scripts/"
+echo "  ok  required layout is present"
 
-note "toolchain cache v4 health guards"
+note "shared composite actions"
 python3 - <<'PY'
 import pathlib, sys, yaml
 
@@ -321,14 +367,6 @@ def steps_of(wf):
         out.extend(job.get("steps") or [])
     return out
 
-def cache_steps(steps, action_prefix):
-    found = []
-    for step in steps:
-        uses = str(step.get("uses") or "")
-        if uses.startswith(action_prefix):
-            found.append(step)
-    return found
-
 errors = []
 for path in (
     ".github/workflows/openwrt-builder.yml",
@@ -337,75 +375,86 @@ for path in (
     text = pathlib.Path(path).read_text()
     wf = load(path)
     steps = steps_of(wf)
-    restore = [
-        s for s in cache_steps(steps, "actions/cache/restore@")
-        if "toolchain-" in str((s.get("with") or {}).get("key") or "")
-    ]
-    save = [
-        s for s in cache_steps(steps, "actions/cache/save@")
-        if "toolchain-" in str((s.get("with") or {}).get("key") or "")
-    ]
-    if len(restore) != 1:
-        errors.append(f"{path} expected 1 toolchain restore step, got {len(restore)}")
+    uses = [str(s.get("uses") or "") for s in steps]
+    if "./.github/actions/prepare-source" not in uses:
+        errors.append(f"{path} does not use prepare-source")
+    if uses.count("./.github/actions/toolchain-cache") < 2:
+        errors.append(f"{path} should restore and save through toolchain-cache")
+    if "actions/cache/restore@" in text or "actions/cache/save@" in text:
+        errors.append(f"{path} still inlines toolchain cache restore/save steps")
+    if ".github/scripts/" in text:
+        errors.append(f"{path} still references .github/scripts/")
+
+prepare = pathlib.Path(".github/actions/prepare-source/action.yml").read_text()
+for needle in (
+    "scripts/install-plugins.sh",
+    "scripts/merge-config.sh",
+    "scripts/resolve-build.sh",
+    "configs/base.config",
+    "configs/plugins.config",
+    "configs/checks/base.txt",
+    "CONFIG_KERNEL_RUST",
+):
+    if needle not in prepare:
+        errors.append(f"prepare-source missing {needle}")
+
+cache = pathlib.Path(".github/actions/toolchain-cache/action.yml").read_text()
+cache_wf = load(".github/actions/toolchain-cache/action.yml")
+steps = (cache_wf.get("runs") or {}).get("steps") or []
+restore = [
+    s for s in steps
+    if str(s.get("uses") or "").startswith("actions/cache/restore@")
+]
+save = [
+    s for s in steps
+    if str(s.get("uses") or "").startswith("actions/cache/save@")
+]
+if len(restore) != 1:
+    errors.append(f"toolchain-cache expected 1 restore step, got {len(restore)}")
+if len(save) != 1:
+    errors.append(f"toolchain-cache expected 1 save step, got {len(save)}")
+for kind, group in (("restore", restore), ("save", save)):
+    if not group:
         continue
-    if len(save) != 1:
-        errors.append(f"{path} expected 1 toolchain save step, got {len(save)}")
-        continue
+    with_ = group[0].get("with") or {}
+    key = str(with_.get("key") or "")
+    cache_path = str(with_.get("path") or "")
+    restore_keys = str(with_.get("restore-keys") or "")
+    if "toolchain-v4-" not in key:
+        errors.append(f"toolchain-cache {kind} key is not toolchain-v4-: {key}")
+    for required in (
+        "staging_dir/host",
+        "staging_dir/toolchain-*",
+        "build_dir/toolchain-*",
+        "build_dir/host",
+    ):
+        if required not in cache_path:
+            errors.append(f"toolchain-cache {kind} path missing {required}")
+    if "staging_dir/.prepared" in cache_path:
+        errors.append(f"toolchain-cache {kind} path still caches nonexistent staging_dir/.prepared")
+    if restore_keys:
+        errors.append(f"toolchain-cache {kind} still has restore-keys: {restore_keys!r}")
 
-    for kind, step in (("restore", restore[0]), ("save", save[0])):
-        with_ = step.get("with") or {}
-        key = str(with_.get("key") or "")
-        cache_path = str(with_.get("path") or "")
-        restore_keys = str(with_.get("restore-keys") or "")
-        if "toolchain-v4-" not in key:
-            errors.append(f"{path} {kind} key is not toolchain-v4-: {key}")
-        for required in (
-            "/workdir/openwrt/staging_dir/host",
-            "/workdir/openwrt/staging_dir/toolchain-*",
-            "/workdir/openwrt/build_dir/toolchain-*",
-            "/workdir/openwrt/build_dir/host",
-        ):
-            if required not in cache_path:
-                errors.append(f"{path} {kind} path missing {required}")
-        if "/workdir/openwrt/staging_dir/.prepared" in cache_path:
-            errors.append(
-                f"{path} {kind} path still caches nonexistent /workdir/openwrt/staging_dir/.prepared"
-            )
-        if restore_keys:
-            errors.append(f"{path} {kind} still has restore-keys: {restore_keys!r}")
-        if "toolchain-v3-" in restore_keys or "toolchain-v2-" in restore_keys:
-            errors.append(f"{path} {kind} restore-keys still references stale prefixes")
+if "scripts/toolchain-fingerprint.sh" not in cache:
+    errors.append("toolchain-cache does not compute the fingerprint")
+if "scripts/check-toolchain-cache.sh" not in cache:
+    errors.append("toolchain-cache does not run the health check")
+if "toolchain-v3-" in cache or "toolchain-v2-" in cache:
+    errors.append("toolchain-cache still references stale cache prefixes")
+if "staging_dir/.prepared" in cache:
+    errors.append("toolchain-cache still requires nonexistent staging_dir/.prepared")
 
-    if "toolchain-v3-" in text or "toolchain-v2-" in text:
-        errors.append(f"{path} still references toolchain-v3- or toolchain-v2-")
-    if "staging_dir/.prepared" in text:
-        errors.append(f"{path} still requires nonexistent staging_dir/.prepared")
+if "ready == 'true'" not in cache and 'ready == "true"' not in cache:
+    errors.append("toolchain-cache save is not gated on ready == 'true'")
 
-    ready_saves = [
-        s for s in save
-        if "ready == 'true'" in str(s.get("if") or "")
-        or 'ready == "true"' in str(s.get("if") or "")
-    ]
-    if not ready_saves:
-        errors.append(f"{path} save step is not gated on ready == 'true'")
-
-    health_ids = {str(s.get("id") or "") for s in steps}
-    if path.endswith("openwrt-builder.yml"):
-        if "tc_health" not in health_ids:
-            errors.append(f"{path} missing post-restore health check id tc_health")
-        if "tc_ready" not in health_ids:
-            errors.append(f"{path} missing pre-save check id tc_ready")
-        summary = next((s for s in steps if s.get("name") == "工具链复用结果"), None)
-        if not summary or "steps.tc_health.outputs.healthy" not in str(summary.get("run") or ""):
-            errors.append(f"{path} summary step does not reflect the health check result")
-    else:
-        if "tc_ready" not in health_ids:
-            errors.append(f"{path} missing pre-save check id tc_ready")
+fw = pathlib.Path(".github/workflows/openwrt-builder.yml").read_text()
+if "steps.tc.outputs.healthy" not in fw:
+    errors.append("firmware summary step does not reflect the health check result")
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")
     sys.exit(1)
-print("  ok  both workflows use toolchain-v4-, skip nonexistent staging_dir/.prepared, and drop stale restore-keys")
+print("  ok  workflows share prepare-source and toolchain-cache with toolchain-v4- health guards")
 PY
 
 make_healthy_cache() {
@@ -434,7 +483,7 @@ make_healthy_cache() {
 
 expect_unhealthy() {
   local root="$1" needle="$2" label="$3"
-  if bash .github/scripts/check-toolchain-cache.sh check "$root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
+  if bash scripts/check-toolchain-cache.sh check "$root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
     bad "cache $label should be unhealthy"
   else
     grep -Fq "$needle" /tmp/tc-health.err || bad "unhealthy cache did not name $label"
@@ -447,7 +496,7 @@ make_healthy_cache "$health_root"
 if [ -e "$health_root/staging_dir/.prepared" ]; then
   bad "fake healthy tree should not create nonexistent staging_dir/.prepared"
 fi
-if bash .github/scripts/check-toolchain-cache.sh check "$health_root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
+if bash scripts/check-toolchain-cache.sh check "$health_root" >/tmp/tc-health.ok 2>/tmp/tc-health.err; then
   grep -q '^healthy=true$' /tmp/tc-health.ok || bad "healthy cache did not report healthy=true"
   echo "  ok  complete fake toolchain cache is healthy without staging_dir/.prepared"
 else
@@ -474,7 +523,7 @@ rm -f "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gc
 expect_unhealthy "$health_root" 'staging_dir/toolchain-*/bin/*-gcc' 'missing cross-gcc'
 
 make_healthy_cache "$health_root"
-bash .github/scripts/check-toolchain-cache.sh discard "$health_root" >/tmp/tc-discard.out
+bash scripts/check-toolchain-cache.sh discard "$health_root" >/tmp/tc-discard.out
 [ ! -e "$health_root/staging_dir/host" ] || bad "discard left staging_dir/host"
 [ ! -e "$health_root/staging_dir/toolchain-test" ] || bad "discard left staging_dir/toolchain-*"
 [ ! -e "$health_root/build_dir/host" ] || bad "discard left build_dir/host"

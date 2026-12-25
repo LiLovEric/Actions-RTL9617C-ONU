@@ -1,0 +1,348 @@
+name: Prepare firmware source
+description: Clone the selected upstream tree, install shared plugins, merge configs, and run defconfig checks.
+
+inputs:
+  source:
+    description: Upstream source repository
+    required: true
+  branch:
+    description: Upstream branch, or auto
+    required: false
+    default: auto
+  model:
+    description: PT1500-H10, PT1500-H01, or all
+    required: false
+    default: PT1500-H10
+  config_file:
+    description: Config fragment path, or auto
+    required: false
+    default: auto
+  install_files:
+    description: Copy files/ into the OpenWrt tree
+    required: false
+    default: 'true'
+
+outputs:
+  SOURCE:
+    value: ${{ steps.plan.outputs.SOURCE }}
+  SOURCE_ID:
+    value: ${{ steps.plan.outputs.SOURCE_ID }}
+  REPO_URL:
+    value: ${{ steps.plan.outputs.REPO_URL }}
+  REPO_BRANCH:
+    value: ${{ steps.plan.outputs.REPO_BRANCH }}
+  MODEL:
+    value: ${{ steps.plan.outputs.MODEL }}
+  PROFILES:
+    value: ${{ steps.plan.outputs.PROFILES }}
+  CONFIG_OVERLAY:
+    value: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
+  TARGET:
+    value: ${{ steps.verify.outputs.TARGET }}
+  SUBTARGET:
+    value: ${{ steps.verify.outputs.SUBTARGET }}
+  PROFILE:
+    value: ${{ steps.verify.outputs.PROFILE }}
+  RESOLVED_PROFILES:
+    value: ${{ steps.verify.outputs.RESOLVED_PROFILES }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve source and model
+      id: plan
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        INPUT_BRANCH: ${{ inputs.branch }}
+        MODEL: ${{ inputs.model }}
+      run: |
+        bash "$GITHUB_WORKSPACE/scripts/resolve-build.sh" plan \
+          "$SOURCE" "$INPUT_BRANCH" "$MODEL"
+
+    - name: Clone source code
+      shell: bash
+      env:
+        REPO_URL: ${{ steps.plan.outputs.REPO_URL }}
+        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
+      run: |
+        mkdir -p /workdir
+        df -hT /workdir
+        rm -rf /workdir/openwrt
+        git clone --single-branch -b "$REPO_BRANCH" "$REPO_URL" /workdir/openwrt
+        ln -sfn /workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
+        cd /workdir/openwrt
+        echo "上游提交: $(git rev-parse --short HEAD)"
+        git log -1 --pretty=format:'  日期: %ci%n  标题: %s%n'
+
+    - name: Verify selected model
+      id: verify
+      shell: bash
+      env:
+        MODEL: ${{ steps.plan.outputs.MODEL }}
+      run: |
+        bash "$GITHUB_WORKSPACE/scripts/resolve-build.sh" verify \
+          /workdir/openwrt "$MODEL"
+
+    - name: Install shared plugins
+      shell: bash
+      run: |
+        chmod +x "$GITHUB_WORKSPACE/scripts/install-plugins.sh"
+        cd /workdir/openwrt
+        "$GITHUB_WORKSPACE/scripts/install-plugins.sh"
+
+    - name: Update and install feeds
+      shell: bash
+      env:
+        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+      run: |
+        cd /workdir/openwrt
+        ./scripts/feeds update -a
+        if [ "$SOURCE_ID" = "openonu" ] && [ -f scripts/patch-feeds.py ]; then
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+        fi
+        if [ -f feeds/rtl9617c/.gitmodules ]; then
+          (cd feeds/rtl9617c && git submodule update --init --recursive)
+        fi
+        if [ -x feeds/rtl9617c/apply-luci-patches.sh ]; then
+          ./feeds/rtl9617c/apply-luci-patches.sh || true
+        fi
+        if [ "$SOURCE_ID" = "openonu" ] && [ -f feeds/packages/lang/rust/Makefile ]; then
+          sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
+        fi
+        ./scripts/feeds install -a
+        if [ -d feeds/rtl9617c ]; then
+          ./scripts/feeds install -a -f -p rtl9617c
+        fi
+        if [ -d feeds/rtl9617c_toys ]; then
+          ./scripts/feeds install -a -f -p rtl9617c_toys
+        fi
+
+    - name: Merge configuration
+      shell: bash
+      env:
+        CONFIG_NAME: ${{ inputs.config_file }}
+        CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
+        INSTALL_FILES: ${{ inputs.install_files }}
+      run: |
+        MERGE="$GITHUB_WORKSPACE/scripts/merge-config.sh"
+        CFG=""
+        if [ "$CONFIG_NAME" = "auto" ]; then
+          CFG="configs/base.config"
+        elif [ -n "$CONFIG_NAME" ]; then
+          CFG="$CONFIG_NAME"
+        fi
+
+        : > /workdir/openwrt/.config
+        if [ -n "$CFG" ] && [ -e "$GITHUB_WORKSPACE/$CFG" ]; then
+          cat "$GITHUB_WORKSPACE/$CFG" >> /workdir/openwrt/.config
+          echo "已加载配置: $CFG"
+        elif [ -n "$CFG" ] && [ -e "$CFG" ]; then
+          cat "$CFG" >> /workdir/openwrt/.config
+          echo "已加载配置: $CFG"
+        else
+          echo "::error::找不到可用配置（${CFG}）"
+          exit 1
+        fi
+
+        if [ "$CONFIG_NAME" = "auto" ]; then
+          echo "--- 叠加 configs/plugins.config ---"
+          bash "$MERGE" /workdir/openwrt/.config "$GITHUB_WORKSPACE/configs/plugins.config"
+          if [ -n "$CONFIG_OVERLAY" ] && [ -e "$GITHUB_WORKSPACE/$CONFIG_OVERLAY" ]; then
+            echo "--- 叠加 ${CONFIG_OVERLAY} ---"
+            bash "$MERGE" /workdir/openwrt/.config "$GITHUB_WORKSPACE/$CONFIG_OVERLAY"
+          fi
+        fi
+
+        if [ "$INSTALL_FILES" = "true" ] && [ -e "$GITHUB_WORKSPACE/files" ]; then
+          rm -rf /workdir/openwrt/files
+          cp -a "$GITHUB_WORKSPACE/files" /workdir/openwrt/files
+        fi
+
+    - name: Apply target profile and run defconfig
+      shell: bash
+      env:
+        TARGET: ${{ steps.verify.outputs.TARGET }}
+        SUBTARGET: ${{ steps.verify.outputs.SUBTARGET }}
+        PROFILE: ${{ steps.verify.outputs.PROFILE }}
+        RESOLVED_PROFILES: ${{ steps.verify.outputs.RESOLVED_PROFILES }}
+        CONFIG_NAME: ${{ inputs.config_file }}
+        CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
+        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+      run: |
+        cd /workdir/openwrt
+        MERGE="$GITHUB_WORKSPACE/scripts/merge-config.sh"
+
+        sed -i -E "/^CONFIG_TARGET_(taurus|rtl9617c)[=_]/d" .config
+        sed -i -E "/^# CONFIG_TARGET_(taurus|rtl9617c)[ =_]/d" .config
+        sed -i -E "/^CONFIG_TARGET_DEVICE_/d" .config
+        sed -i -E "/^# CONFIG_TARGET_DEVICE_/d" .config
+        sed -i -E "/^CONFIG_TARGET_ALL_PROFILES/d" .config
+        sed -i -E "/^# CONFIG_TARGET_ALL_PROFILES/d" .config
+        sed -i -E "/^CONFIG_TARGET_MULTI_PROFILE/d" .config
+        sed -i -E "/^# CONFIG_TARGET_MULTI_PROFILE/d" .config
+        sed -i -E "/^CONFIG_TARGET_PER_DEVICE_ROOTFS/d" .config
+        sed -i -E "/^# CONFIG_TARGET_PER_DEVICE_ROOTFS/d" .config
+
+        {
+          echo "CONFIG_TARGET_${TARGET}=y"
+          echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
+          echo "CONFIG_TARGET_MULTI_PROFILE=y"
+          echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+          echo "CONFIG_TARGET_ALL_PROFILES=n"
+          if [ "${PROFILE}" = "all" ]; then
+            for p in ${RESOLVED_PROFILES}; do
+              echo "CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${p}=y"
+              echo "CONFIG_TARGET_DEVICE_PACKAGES_${TARGET}_${SUBTARGET}_DEVICE_${p}=\"\""
+            done
+          else
+            echo "CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y"
+            echo "CONFIG_TARGET_DEVICE_PACKAGES_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=\"\""
+          fi
+        } >> .config
+
+        echo "--- 追加后符号唯一性检查 ---"
+        for sym in "CONFIG_TARGET_${TARGET}" "CONFIG_TARGET_${TARGET}_${SUBTARGET}"; do
+          n=$(grep -cE "^${sym}=" .config || true)
+          echo "  ${sym} = ${n} 处"
+          if [ "${n}" -ne 1 ]; then
+            echo "::error::${sym} 在 .config 里出现 ${n} 次（应为 1 次）"
+            grep -nE "^${sym}=" .config
+            exit 1
+          fi
+        done
+
+        echo "已锁定 target: ${TARGET}/${SUBTARGET}  device: ${PROFILE}"
+        DC_LOG="${RUNNER_TEMP:-/tmp}/defconfig.log"
+        if ! make defconfig > "${DC_LOG}" 2>&1; then
+          echo "::error::make defconfig 失败"
+          tail -80 "${DC_LOG}" | sed 's/^/::error::  /'
+          exit 1
+        fi
+        tail -5 "${DC_LOG}"
+        echo "--- defconfig 之后的实际选择 ---"
+        grep -E "^CONFIG_TARGET_(${TARGET}|DEVICE|ALL_PROFILES|MULTI_PROFILE|PER_DEVICE_ROOTFS)" .config || true
+
+        if grep -q "changes choice state" "${DC_LOG}"; then
+          echo "::error::defconfig 出现 choice state 冲突（同一 choice 写了多个成员）"
+          grep -n -B2 "changes choice state" "${DC_LOG}" | sed 's/^/::error::  /'
+          exit 1
+        fi
+
+        if ! grep -q "^CONFIG_TARGET_MULTI_PROFILE=y" .config; then
+          echo "::error::MULTI_PROFILE 没生效，设备选择与设备包合并都会失效"
+          exit 1
+        fi
+        if ! grep -q "^CONFIG_TARGET_PER_DEVICE_ROOTFS=y" .config; then
+          echo "::error::PER_DEVICE_ROOTFS 没生效，image/Makefile 的 DEVICE_PACKAGES 会被丢弃"
+          exit 1
+        fi
+
+        for p in ${RESOLVED_PROFILES}; do
+          if ! grep -q "^CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${p}=y" .config; then
+            echo "::error::设备没被选中: CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${p}=y"
+            echo "::error::实际勾中的设备:"
+            grep -oE "^CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_[A-Za-z0-9_.-]+=y" .config \
+              | sed 's/^/::error::  /' || true
+            echo "::error::这通常表示 profile 名与 target/linux/${TARGET}/image/Makefile 不一致，已中止，避免编出错误机型"
+            exit 1
+          fi
+        done
+
+        EXTRA=$(grep -oE "^CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_[A-Za-z0-9_.-]+=y" .config \
+          | sed 's/.*_DEVICE_//; s/=y$//' || true)
+        for got in ${EXTRA}; do
+          ok=0
+          for p in ${RESOLVED_PROFILES}; do
+            [ "$got" = "$p" ] && ok=1 && break
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::除所选机型外还勾中了: ${got}（会被一起编进固件）"
+            exit 1
+          fi
+        done
+
+        echo "MULTI_PROFILE=y / PER_DEVICE_ROOTFS=y / 命中 ${RESOLVED_PROFILES}"
+
+        if [ "$CONFIG_NAME" = "auto" ]; then
+          bash "$MERGE" .config "$GITHUB_WORKSPACE/configs/plugins.config"
+          if [ -n "$CONFIG_OVERLAY" ] && [ -e "$GITHUB_WORKSPACE/$CONFIG_OVERLAY" ]; then
+            bash "$MERGE" .config "$GITHUB_WORKSPACE/$CONFIG_OVERLAY"
+          fi
+        fi
+
+        if [ "$SOURCE_ID" = "openonu" ]; then
+          if grep -q "^CONFIG_KERNEL_RUST=y" .config; then
+            echo "::error::OpenONU 配置启用了 CONFIG_KERNEL_RUST，Linux 7.4 syncconfig 会因新符号失败"
+            grep -n "KERNEL_RUST\|RUST_TOOLCHAIN\|BUILD_BINDGEN\|USE_CBINDGEN\|USE_CORROSION" .config || true
+            exit 1
+          fi
+          if ! grep -q "^# CONFIG_KERNEL_RUST is not set" .config; then
+            echo "::error::OpenONU 配置没有关闭 CONFIG_KERNEL_RUST"
+            grep -n "KERNEL_RUST\|RUST_TOOLCHAIN" .config || true
+            exit 1
+          fi
+          echo "OpenONU 已关闭内核 Rust（CONFIG_KERNEL_RUST）"
+        fi
+
+        echo "--- 工具链参数 ---"
+        grep -E "^CONFIG_(GCC_VERSION|BINUTILS_VERSION|LIBC|TARGET_SUFFIX|ARCH|CPU_TYPE)=" .config || true
+
+    - name: Check required packages
+      shell: bash
+      env:
+        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+      run: |
+        BASE="${GITHUB_WORKSPACE}/configs/checks/base.txt"
+        DELTA="${GITHUB_WORKSPACE}/configs/checks/${SOURCE_ID}.txt"
+        if [ ! -f "$BASE" ] || [ ! -f "$DELTA" ]; then
+          echo "::error::缺少关键包清单（${BASE} 或 ${DELTA}）"
+          exit 1
+        fi
+        echo "清单: $BASE + $DELTA"
+
+        CLEAN="$(mktemp)"
+        {
+          sed 's/#.*//' "$BASE"
+          sed 's/#.*//' "$DELTA"
+        } | tr -d ' \t\r' | grep -v '^$' > "$CLEAN" || true
+        echo "--- 本源码期望 ---"
+        cat "$CLEAN"
+
+        cd /workdir/openwrt
+        MISS=""
+        BAD=""
+        OK=""
+        while IFS= read -r p; do
+          if [ -z "$p" ]; then
+            continue
+          fi
+          case "$p" in
+            \!*)
+              q="${p#!}"
+              if grep -q "^CONFIG_PACKAGE_${q}=y" .config || grep -q "^CONFIG_PACKAGE_${q}=m" .config; then
+                echo "::error::${q} 不应启用（清单里带 ! 前缀）"
+                BAD="$BAD $q"
+              fi
+              ;;
+            *)
+              if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
+                OK="$OK $p"
+              else
+                MISS="$MISS $p"
+              fi
+              ;;
+          esac
+        done < "$CLEAN"
+        rm -f "$CLEAN"
+
+        if [ -n "$MISS" ]; then
+          echo "::error::defconfig 之后这些包没有生效:$MISS"
+          echo "::error::检查 configs/base.config、configs/plugins.config、configs/sources/${SOURCE_ID}.config 与 configs/checks/"
+          exit 1
+        fi
+        if [ -n "$BAD" ]; then
+          exit 1
+        fi
+        echo "关键包校验通过:$OK"

@@ -1,20 +1,5 @@
-# OpenONU/OpenONU — common hardware LuCI plus the three template plugins.
-# Extra OpenONU / feed LuCI apps stay off.
-rtl9617c-pon-control
-rtl9617c-pe-offload
-luci-app-rtl9617c-pon
-luci-app-rtl9617c-qos-v2
-luci-app-rtl9617c-pe
-luci
+# OpenONU/OpenONU keeps the OpenONU theme and drops extra LuCI apps.
 luci-theme-openonu
-luci-app-openclash
-luci-app-adguardhome-lite
-honk
-luci-app-honk
-kmod-nf-flow
-kmod-nft-offload
-kmod-tcp-bbr
-!luci-app-rtl9617c-qos
 !luci-app-rtl9617c-iptv-v2
 !luci-app-rtl9617c-multiwan
 !luci-app-rtl9617c-status-temp
@@ -35,4 +20,3 @@ kmod-tcp-bbr
 !luci-app-zte-mesh
 !luci-app-zte-pon
 !luci-app-zte-sqm
-!tailscale
