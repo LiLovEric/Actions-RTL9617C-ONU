@@ -2,9 +2,7 @@
 #
 # 工具链缓存健康检查
 #
-# 两个 workflow 共用：
-#   .github/workflows/openwrt-builder.yml
-#   .github/workflows/toolchain-builder.yml
+# 两个 workflow 通过 .github/actions/toolchain-cache 共用。
 #
 # OpenWrt / OpenONU 的 $(STAGING_DIR) 是 staging_dir/target-<arch>_musl，
 # 不会在 staging_dir/ 根目录写 .prepared。完成戳在已缓存的 host / toolchain 目录里。

@@ -1,0 +1,2 @@
+# crysister/rtl9617c-immortalwrt ships argon in the ImmortalWrt LuCI feed.
+luci-theme-argon

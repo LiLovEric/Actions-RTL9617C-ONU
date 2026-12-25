@@ -1,0 +1,2 @@
+# lyq1996/rtl9617c-openwrt uses the official LuCI feed and bootstrap theme.
+# No extra required or forbidden packages beyond configs/checks/base.txt.

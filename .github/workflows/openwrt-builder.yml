@@ -1,5 +1,4 @@
 #
-# 基于 P3TERX/Actions-OpenWrt 与 LiLovEric/Actions-OpenWrt-RTL9617C 改造
 # File: .github/workflows/openwrt-builder.yml
 # Description: Build RTL9617C ONU firmware for PT1500-H01 / PT1500-H10
 #
@@ -53,17 +52,6 @@ on:
           - 'true'
           - 'false'
 
-# =========================================================
-# 机型映射（启动时再按克隆下来的源码树核对 DEVICE_MODEL）
-#
-#   PT1500-H10 -> youhua_pt1500_h10_2p5g   （含原生 FXS 电话口）
-#   PT1500-H01 -> youhua_pt1500_h01_2p5g   （无电话口）
-#   all        -> 上述两款
-#
-# 当前三份上游都提供这两款；若某源码以后去掉其中一款，构建会直接失败，
-# 不会改去编另一台设备。
-# =========================================================
-
 env:
   BUILD_ROOT: /workdir
   SOURCE: ${{ github.event.inputs.source || 'lyq1996/rtl9617c-openwrt' }}
@@ -74,7 +62,6 @@ env:
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: ${{ github.event.inputs.upload_release || 'true' }}
   REUSE_TOOLCHAIN: ${{ github.event.inputs.reuse_toolchain || 'true' }}
-  DIY_P1_SH: diy-part1.sh
   TZ: Asia/Shanghai
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -93,18 +80,27 @@ jobs:
         ref: ${{ github.head_ref || github.ref_name }}
         fetch-depth: 1
 
-    - name: 解析源码与机型
-      id: plan
-      run: |
-        bash "$GITHUB_WORKSPACE/.github/scripts/resolve-build.sh" plan \
-          "$SOURCE" "$INPUT_BRANCH" "$MODEL"
+    - name: 编译环境准备
+      uses: ./.github/actions/build-env
+      with:
+        tz: ${{ env.TZ }}
+
+    - name: 准备源码与配置
+      id: prepare
+      uses: ./.github/actions/prepare-source
+      with:
+        source: ${{ env.SOURCE }}
+        branch: ${{ env.INPUT_BRANCH }}
+        model: ${{ env.MODEL }}
+        config_file: ${{ env.CONFIG_NAME }}
+        install_files: 'true'
 
     - name: 环境自检
       env:
-        REPO_URL: ${{ steps.plan.outputs.REPO_URL }}
-        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
-        PROFILES: ${{ steps.plan.outputs.PROFILES }}
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
+        REPO_URL: ${{ steps.prepare.outputs.REPO_URL }}
+        REPO_BRANCH: ${{ steps.prepare.outputs.REPO_BRANCH }}
+        PROFILES: ${{ steps.prepare.outputs.RESOLVED_PROFILES }}
+        SOURCE_ID: ${{ steps.prepare.outputs.SOURCE_ID }}
       run: |
         echo "=========================================="
         echo "RTL9617C ONU 构建参数"
@@ -119,113 +115,12 @@ jobs:
         echo "Runner    : $(lsb_release -ds 2>/dev/null || echo unknown)"
         echo "=========================================="
 
-    - name: 编译环境准备
-      uses: ./.github/actions/build-env
-      with:
-        tz: ${{ env.TZ }}
-
-    - name: Clone source code
-      working-directory: /workdir
-      env:
-        REPO_URL: ${{ steps.plan.outputs.REPO_URL }}
-        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
-      run: |
-        df -hT $PWD
-        git clone --single-branch -b "$REPO_BRANCH" "$REPO_URL" openwrt
-        ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
-        cd openwrt
-        echo "上游提交: $(git rev-parse --short HEAD)"
-        git log -1 --pretty=format:'  日期: %ci%n  标题: %s%n'
-
-    - name: 核对源码是否支持所选机型
-      id: verify
-      run: |
-        bash "$GITHUB_WORKSPACE/.github/scripts/resolve-build.sh" verify \
-          /workdir/openwrt "$MODEL"
-
-    - name: Load custom feeds
-      run: |
-        chmod +x "$DIY_P1_SH"
-        cd openwrt
-        "$GITHUB_WORKSPACE/$DIY_P1_SH"
-
-    - name: Update feeds
-      env:
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-      run: |
-        cd openwrt
-        ./scripts/feeds update -a
-        if [ "$SOURCE_ID" = "openonu" ] && [ -f scripts/patch-feeds.py ]; then
-          python3 scripts/patch-feeds.py --strict
-          ./scripts/feeds update -i
-        fi
-        if [ -f feeds/rtl9617c/.gitmodules ]; then
-          (cd feeds/rtl9617c && git submodule update --init --recursive)
-        fi
-        if [ -x feeds/rtl9617c/apply-luci-patches.sh ]; then
-          ./feeds/rtl9617c/apply-luci-patches.sh || true
-        fi
-        if [ "$SOURCE_ID" = "openonu" ] && [ -f feeds/packages/lang/rust/Makefile ]; then
-          sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
-        fi
-
-    - name: Install feeds
-      run: |
-        cd openwrt
-        ./scripts/feeds install -a
-        if [ -d feeds/rtl9617c ]; then
-          ./scripts/feeds install -a -f -p rtl9617c
-        fi
-        if [ -d feeds/rtl9617c_toys ]; then
-          ./scripts/feeds install -a -f -p rtl9617c_toys
-        fi
-
-    - name: Load custom configuration
-      env:
-        CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
-      run: |
-        CFG=""
-        if [ "$CONFIG_NAME" = "auto" ]; then
-          CFG="configs/rtl9617c.config"
-        elif [ -n "$CONFIG_NAME" ]; then
-          CFG="$CONFIG_NAME"
-        fi
-
-        : > openwrt/.config
-        if [ -n "$CFG" ] && [ -e "$CFG" ]; then
-          cat "$CFG" >> openwrt/.config
-          echo "✅ 已加载配置: $CFG"
-        elif [ -e .config ] && [ "$(wc -l < .config)" -gt 5 ]; then
-          cat .config >> openwrt/.config
-          echo "✅ 已加载配置: .config（找不到 ${CFG}）"
-        else
-          echo "::error::找不到任何可用的配置（${CFG}、.config 都不存在）"
-          exit 1
-        fi
-
-        if [ "$CONFIG_NAME" = "auto" ] && [ -n "$CONFIG_OVERLAY" ] && [ -e "$CONFIG_OVERLAY" ]; then
-          echo "--- 叠加 ${CONFIG_OVERLAY} ---"
-          bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" openwrt/.config "$CONFIG_OVERLAY"
-        fi
-
-        if [ "$CONFIG_NAME" = "auto" ] && [ -e configs/plugins.config ]; then
-          echo "--- 叠加 configs/plugins.config 的共用插件 ---"
-          bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" openwrt/.config configs/plugins.config
-        fi
-
-        if [ -e configs/release.config ]; then
-          echo "--- 叠加 configs/release.config 的额外包 ---"
-          bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" openwrt/.config configs/release.config
-        fi
-
-        [ -e files ] && mv files openwrt/files
-
     - name: 校验 IPTV 列表
       run: |
         IPTV="openwrt/files/www/iptv.m3u8"
         if [ -f "$IPTV" ]; then
           if head -n 1 "$IPTV" | grep -q '^#EXTM3U'; then
-            echo "✅ IPTV 列表已带入: /www/iptv.m3u8 ($(grep -c '^#EXTINF' "$IPTV") 个频道, $(wc -c < "$IPTV") 字节)"
+            echo "IPTV 列表已带入: /www/iptv.m3u8 ($(grep -c '^#EXTINF' "$IPTV") 个频道, $(wc -c < "$IPTV") 字节)"
           else
             echo "::error::$IPTV 首行不是 #EXTM3U，文件可能损坏"
             exit 1
@@ -234,276 +129,21 @@ jobs:
           echo "::warning::files/www/iptv.m3u8 不存在，固件将不含 IPTV 列表"
         fi
 
-    - name: 强制目标平台与机型
-      env:
-        TARGET: ${{ steps.verify.outputs.TARGET }}
-        SUBTARGET: ${{ steps.verify.outputs.SUBTARGET }}
-        PROFILE: ${{ steps.verify.outputs.PROFILE }}
-        RESOLVED_PROFILES: ${{ steps.verify.outputs.RESOLVED_PROFILES }}
-        CONFIG_OVERLAY: ${{ steps.plan.outputs.CONFIG_OVERLAY }}
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-      run: |
-        cd openwrt
-        # 清掉所有可能残留的 target / device 选择，再按本次核对结果写入。
-        # 单机型走 MULTI_PROFILE=y + PER_DEVICE_ROOTFS=y，只勾中这一台，
-        # 这样 image/Makefile 里的 DEVICE_PACKAGES 才会合进 rootfs。
-        sed -i -E "/^CONFIG_TARGET_(taurus|rtl9617c)[=_]/d" .config
-        sed -i -E "/^# CONFIG_TARGET_(taurus|rtl9617c)[ =_]/d" .config
-        sed -i -E "/^CONFIG_TARGET_DEVICE_/d" .config
-        sed -i -E "/^# CONFIG_TARGET_DEVICE_/d" .config
-        sed -i -E "/^CONFIG_TARGET_ALL_PROFILES/d" .config
-        sed -i -E "/^# CONFIG_TARGET_ALL_PROFILES/d" .config
-        sed -i -E "/^CONFIG_TARGET_MULTI_PROFILE/d" .config
-        sed -i -E "/^# CONFIG_TARGET_MULTI_PROFILE/d" .config
-        sed -i -E "/^CONFIG_TARGET_PER_DEVICE_ROOTFS/d" .config
-        sed -i -E "/^# CONFIG_TARGET_PER_DEVICE_ROOTFS/d" .config
-
-        {
-          echo "CONFIG_TARGET_${TARGET}=y"
-          echo "CONFIG_TARGET_${TARGET}_${SUBTARGET}=y"
-          echo "CONFIG_TARGET_MULTI_PROFILE=y"
-          echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
-          if [ "${PROFILE}" = "all" ]; then
-            echo "CONFIG_TARGET_ALL_PROFILES=n"
-            for p in ${RESOLVED_PROFILES}; do
-              echo "CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${p}=y"
-              echo "CONFIG_TARGET_DEVICE_PACKAGES_${TARGET}_${SUBTARGET}_DEVICE_${p}=\"\""
-            done
-          else
-            echo "CONFIG_TARGET_ALL_PROFILES=n"
-            echo "CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=y"
-            echo "CONFIG_TARGET_DEVICE_PACKAGES_${TARGET}_${SUBTARGET}_DEVICE_${PROFILE}=\"\""
-          fi
-        } >> .config
-
-        echo "--- 追加后符号唯一性检查 ---"
-        for sym in "CONFIG_TARGET_${TARGET}" "CONFIG_TARGET_${TARGET}_${SUBTARGET}"; do
-          n=$(grep -cE "^${sym}=" .config || true)
-          echo "  ${sym} = ${n} 处"
-          if [ "${n}" -ne 1 ]; then
-            echo "::error::${sym} 在 .config 里出现 ${n} 次（应为 1 次）"
-            grep -nE "^${sym}=" .config
-            exit 1
-          fi
-        done
-
-        echo "✅ 已锁定 target: ${TARGET}/${SUBTARGET}  device: ${PROFILE}"
-        DC_LOG="${RUNNER_TEMP}/defconfig.log"
-        if ! make defconfig > "${DC_LOG}" 2>&1; then
-          echo "::error::make defconfig 失败"
-          tail -80 "${DC_LOG}" | sed 's/^/::error::  /'
-          exit 1
-        fi
-        tail -5 "${DC_LOG}"
-        echo "--- defconfig 之后的实际选择 ---"
-        grep -E "^CONFIG_TARGET_(${TARGET}|DEVICE|ALL_PROFILES|MULTI_PROFILE|PER_DEVICE_ROOTFS)" .config || true
-
-        if grep -q "changes choice state" "${DC_LOG}"; then
-          echo "::error::defconfig 出现 choice state 冲突（同一 choice 写了多个成员）"
-          grep -n -B2 "changes choice state" "${DC_LOG}" | sed 's/^/::error::  /'
-          exit 1
-        fi
-
-        if ! grep -q "^CONFIG_TARGET_MULTI_PROFILE=y" .config; then
-          echo "::error::MULTI_PROFILE 没生效，设备选择与设备包合并都会失效"
-          exit 1
-        fi
-        if ! grep -q "^CONFIG_TARGET_PER_DEVICE_ROOTFS=y" .config; then
-          echo "::error::PER_DEVICE_ROOTFS 没生效，image/Makefile 的 DEVICE_PACKAGES 会被丢弃"
-          exit 1
-        fi
-
-        for p in ${RESOLVED_PROFILES}; do
-          if ! grep -q "^CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${p}=y" .config; then
-            echo "::error::设备没被选中: CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_${p}=y"
-            echo "::error::实际勾中的设备:"
-            grep -oE "^CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_[A-Za-z0-9_.-]+=y" .config \
-              | sed 's/^/::error::  /' || true
-            echo "::error::这通常表示 profile 名与 target/linux/${TARGET}/image/Makefile 不一致，已中止，避免编出错误机型"
-            exit 1
-          fi
-        done
-
-        EXTRA=$(grep -oE "^CONFIG_TARGET_DEVICE_${TARGET}_${SUBTARGET}_DEVICE_[A-Za-z0-9_.-]+=y" .config \
-          | sed 's/.*_DEVICE_//; s/=y$//' || true)
-        for got in ${EXTRA}; do
-          ok=0
-          for p in ${RESOLVED_PROFILES}; do
-            [ "$got" = "$p" ] && ok=1 && break
-          done
-          if [ "$ok" != "1" ]; then
-            echo "::error::除所选机型外还勾中了: ${got}（会被一起编进固件）"
-            exit 1
-          fi
-        done
-
-        echo "✅ MULTI_PROFILE=y / PER_DEVICE_ROOTFS=y / 命中 ${RESOLVED_PROFILES}"
-
-        # defconfig can revive DEFAULT packages. Re-apply overlay / plugin
-        # disables so OpenONU extra LuCI apps stay off.
-        if [ "$CONFIG_NAME" = "auto" ]; then
-          if [ -n "$CONFIG_OVERLAY" ] && [ -e "$GITHUB_WORKSPACE/$CONFIG_OVERLAY" ]; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" .config "$GITHUB_WORKSPACE/$CONFIG_OVERLAY"
-          fi
-          if [ -e "$GITHUB_WORKSPACE/configs/plugins.config" ]; then
-            bash "$GITHUB_WORKSPACE/.github/scripts/merge-config.sh" .config "$GITHUB_WORKSPACE/configs/plugins.config"
-          fi
-        fi
-
-        # OpenONU defaults KERNEL_RUST to y with a Rust toolchain. Kernel
-        # syncconfig then prompts for new Linux 7.4 Rust symbols and fails
-        # in CI. Keep kernel Rust off after defconfig / overlay re-merge.
-        if [ "$SOURCE_ID" = "openonu" ]; then
-          if grep -q "^CONFIG_KERNEL_RUST=y" .config; then
-            echo "::error::OpenONU 配置启用了 CONFIG_KERNEL_RUST，Linux 7.4 syncconfig 会因新符号失败"
-            grep -n "KERNEL_RUST\|RUST_TOOLCHAIN\|BUILD_BINDGEN\|USE_CBINDGEN\|USE_CORROSION" .config || true
-            exit 1
-          fi
-          if ! grep -q "^# CONFIG_KERNEL_RUST is not set" .config; then
-            echo "::error::OpenONU 配置没有关闭 CONFIG_KERNEL_RUST"
-            grep -n "KERNEL_RUST\|RUST_TOOLCHAIN" .config || true
-            exit 1
-          fi
-          echo "✅ OpenONU 已关闭内核 Rust（CONFIG_KERNEL_RUST）"
-        fi
-
-    - name: 校验关键包
-      env:
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-      run: |
-        LIST="${{ github.workspace }}/.github/required-packages-${SOURCE_ID}.txt"
-        if [ ! -f "$LIST" ]; then
-          LIST="${{ github.workspace }}/.github/required-packages.txt"
-        fi
-        if [ ! -f "$LIST" ]; then
-          echo "::error::缺少关键包清单"
-          exit 1
-        fi
-        echo "清单: $LIST"
-
-        CLEAN="$(mktemp)"
-        sed 's/#.*//' "$LIST" | tr -d ' \t\r' | grep -v '^$' > "$CLEAN" || true
-        echo "--- 本源码期望 ---"
-        cat "$CLEAN"
-
-        cd openwrt
-        MISS=""
-        BAD=""
-        OK=""
-        while IFS= read -r p; do
-          if [ -z "$p" ]; then
-            continue
-          fi
-          case "$p" in
-            \!*)
-              q="${p#!}"
-              if grep -q "^CONFIG_PACKAGE_${q}=y" .config || grep -q "^CONFIG_PACKAGE_${q}=m" .config; then
-                echo "::error::${q} 不应启用（清单里带 ! 前缀）"
-                BAD="$BAD $q"
-              fi
-              ;;
-            *)
-              if grep -q "^CONFIG_PACKAGE_${p}=y" .config; then
-                OK="$OK $p"
-              else
-                MISS="$MISS $p"
-              fi
-              ;;
-          esac
-        done < "$CLEAN"
-        rm -f "$CLEAN"
-
-        if [ -n "$MISS" ]; then
-          echo "::error::defconfig 之后这些包没有生效:$MISS"
-          echo "::error::检查对应源码的 overlay 配置与 .github/required-packages-${SOURCE_ID}.txt"
-          exit 1
-        fi
-        if [ -n "$BAD" ]; then
-          exit 1
-        fi
-        echo "✅ 关键包校验通过:$OK"
-
-    - name: 计算工具链指纹
-      id: tc
-      env:
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-      run: |
-        # 指纹脚本会写入 fingerprint=<raw>。不同源码的工具链不能混用，
-        # 所以这里再覆盖成 <source-id>-<raw>。同名 output 以最后一次为准。
-        bash "$GITHUB_WORKSPACE/.github/scripts/toolchain-fingerprint.sh" /workdir/openwrt
-        FP=$(bash "$GITHUB_WORKSPACE/.github/scripts/toolchain-fingerprint.sh" /workdir/openwrt | awk -F= '/^指纹=/{print $2}')
-        echo "fingerprint=${SOURCE_ID}-${FP}" >> "$GITHUB_OUTPUT"
-        echo "带源码前缀的指纹: ${SOURCE_ID}-${FP}"
-
     - name: 恢复工具链缓存
-      id: tc_cache
-      if: env.REUSE_TOOLCHAIN == 'true'
-      uses: actions/cache/restore@v5
+      id: tc
+      uses: ./.github/actions/toolchain-cache
       with:
-        path: |
-          /workdir/openwrt/staging_dir/host
-          /workdir/openwrt/staging_dir/toolchain-*
-          /workdir/openwrt/build_dir/toolchain-*
-          /workdir/openwrt/build_dir/host
-        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
-
-    - name: 修正缓存恢复出来的时间戳
-      if: env.REUSE_TOOLCHAIN == 'true' && steps.tc_cache.outputs.cache-matched-key != ''
-      run: |
-        cd /workdir/openwrt
-        DIRS="staging_dir/host build_dir/host"
-        for d in staging_dir/toolchain-* build_dir/toolchain-*; do [ -d "$d" ] && DIRS="$DIRS $d"; done
-
-        FUT=$(date -d 'now + 6 hours' '+%Y-%m-%d %H:%M:%S')
-        echo "戳记统一推到: ${FUT}"
-
-        find $DIRS -type f \
-          ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' \
-          ! -name '.prepared*' ! -name '.installed*' \
-          -exec touch -h {} + 2>/dev/null || true
-
-        find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
-             -o -name '.prepared*' -o -name '.installed*' \) \
-          -exec touch -h -d "$FUT" {} + 2>/dev/null || true
-
-        if [ -e staging_dir/host/.prepared ]; then
-          touch -h -d "$FUT" staging_dir/host/.prepared
-          echo "✅ 已推到未来: staging_dir/host/.prepared"
-        else
-          echo "::warning::staging_dir/host/.prepared 不存在（tools 大概没编完过，tools 阶段会重跑）"
-        fi
-
-    - name: 检查恢复的工具链缓存
-      id: tc_health
-      if: env.REUSE_TOOLCHAIN == 'true' && steps.tc_cache.outputs.cache-matched-key != ''
-      env:
-        CACHE_KEY: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
-        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
-          echo "healthy=true" >> "$GITHUB_OUTPUT"
-          echo "✅ 恢复的工具链缓存通过健康检查"
-          echo "$OUT"
-        else
-          echo "healthy=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::恢复的工具链缓存不健康，已丢弃并改为从头编译。失败项: ${OUT}"
-          bash "$CHECK" discard /workdir/openwrt
-          if [ -n "${CACHE_KEY:-}" ]; then
-            if gh cache delete "$CACHE_KEY" --repo "$GITHUB_REPOSITORY"; then
-              echo "已删除损坏的远程缓存: $CACHE_KEY"
-            else
-              echo "::warning::无法删除损坏的远程缓存 $CACHE_KEY，本次重编后可能无法覆盖写入"
-            fi
-          fi
-        fi
+        phase: restore
+        source_id: ${{ steps.prepare.outputs.SOURCE_ID }}
+        reuse: ${{ env.REUSE_TOOLCHAIN }}
+        delete_unhealthy: 'true'
 
     - name: 工具链复用结果
       run: |
         KEY="toolchain-v4-${{ steps.tc.outputs.fingerprint }}"
-        MATCHED="${{ steps.tc_cache.outputs.cache-matched-key }}"
-        HIT="${{ steps.tc_cache.outputs.cache-hit }}"
-        HEALTH="${{ steps.tc_health.outputs.healthy }}"
+        MATCHED="${{ steps.tc.outputs.cache_matched_key }}"
+        HIT="${{ steps.tc.outputs.cache_hit }}"
+        HEALTH="${{ steps.tc.outputs.healthy }}"
         TOOLS_STAMP=$(ls /workdir/openwrt/staging_dir/host/stamp/.tools_compile_* 2>/dev/null | wc -l)
 
         if [ "$REUSE_TOOLCHAIN" != "true" ]; then
@@ -549,9 +189,9 @@ jobs:
       uses: actions/cache@v5
       with:
         path: /workdir/openwrt/dl
-        key: dl-${{ steps.plan.outputs.SOURCE_ID }}-${{ steps.dlkey.outputs.hash }}
+        key: dl-${{ steps.prepare.outputs.SOURCE_ID }}-${{ steps.dlkey.outputs.hash }}
         restore-keys: |
-          dl-${{ steps.plan.outputs.SOURCE_ID }}-
+          dl-${{ steps.prepare.outputs.SOURCE_ID }}-
 
     - name: Download package
       id: package
@@ -564,8 +204,8 @@ jobs:
     - name: Compile the firmware
       id: compile
       env:
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-        PROFILE: ${{ steps.verify.outputs.PROFILE }}
+        SOURCE_ID: ${{ steps.prepare.outputs.SOURCE_ID }}
+        PROFILE: ${{ steps.prepare.outputs.PROFILE }}
       run: |
         cd openwrt
 
@@ -611,38 +251,20 @@ jobs:
         echo "DEVICE_NAME=_${DN}" >> "$GITHUB_ENV"
         echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> "$GITHUB_ENV"
 
-    - name: 检查工具链缓存是否可保存
-      id: tc_ready
+    - name: 保存工具链缓存
+      id: tc_save
       if: >-
         always() && env.REUSE_TOOLCHAIN == 'true'
         && steps.tc.outcome == 'success'
         && steps.tc.outputs.fingerprint != ''
-      run: |
-        CHECK="$GITHUB_WORKSPACE/.github/scripts/check-toolchain-cache.sh"
-        if OUT=$(bash "$CHECK" check /workdir/openwrt 2>&1); then
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "✅ 工具链完整，允许写入 toolchain-v4 缓存"
-          echo "$OUT"
-        else
-          echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::工具链不完整或已损坏，跳过保存 toolchain-v4 缓存。失败项: ${OUT}"
-        fi
-
-    - name: Save toolchain cache
-      if: >-
-        always() && env.REUSE_TOOLCHAIN == 'true'
-        && steps.tc.outcome == 'success'
-        && steps.tc.outputs.fingerprint != ''
-        && steps.tc_ready.outputs.ready == 'true'
-        && (steps.tc_cache.outputs.cache-hit != 'true' || steps.tc_health.outputs.healthy == 'false')
-      uses: actions/cache/save@v5
+      uses: ./.github/actions/toolchain-cache
       with:
-        path: |
-          /workdir/openwrt/staging_dir/host
-          /workdir/openwrt/staging_dir/toolchain-*
-          /workdir/openwrt/build_dir/toolchain-*
-          /workdir/openwrt/build_dir/host
-        key: toolchain-v4-${{ steps.tc.outputs.fingerprint }}
+        phase: save
+        source_id: ${{ steps.prepare.outputs.SOURCE_ID }}
+        reuse: ${{ env.REUSE_TOOLCHAIN }}
+        fingerprint: ${{ steps.tc.outputs.fingerprint }}
+        cache_hit: ${{ steps.tc.outputs.cache_hit }}
+        healthy: ${{ steps.tc.outputs.healthy }}
 
     - name: Check space usage
       if: (!cancelled())
@@ -675,10 +297,10 @@ jobs:
       id: tag
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
       env:
-        REPO_BRANCH: ${{ steps.plan.outputs.REPO_BRANCH }}
-        SOURCE_ID: ${{ steps.plan.outputs.SOURCE_ID }}
-        TARGET: ${{ steps.verify.outputs.TARGET }}
-        PROFILE: ${{ steps.verify.outputs.PROFILE }}
+        REPO_BRANCH: ${{ steps.prepare.outputs.REPO_BRANCH }}
+        SOURCE_ID: ${{ steps.prepare.outputs.SOURCE_ID }}
+        TARGET: ${{ steps.prepare.outputs.TARGET }}
+        PROFILE: ${{ steps.prepare.outputs.PROFILE }}
       run: |
         echo "release_tag=rtl9617c-${SOURCE_ID}-$(date +"%Y.%m.%d-%H%M")" >> "$GITHUB_OUTPUT"
         {
