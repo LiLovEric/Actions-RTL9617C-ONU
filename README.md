@@ -79,13 +79,13 @@
 |---|---|---|---|
 | lyq1996 | `configs/lyq1996.config` | OpenClash、AdGuard Home Lite、Honk | 官方 LuCI，主题用 bootstrap |
 | crysister | `configs/crysister.config` | 同上 | ImmortalWrt LuCI，主题用 argon |
-| OpenONU | `configs/openonu.config` | 同上 | Linux 7.4-rc6，OpenONU 主题；仍保留 XZ / 1024 KiB squashfs；关闭上游自带的额外 LuCI 应用 |
+| OpenONU | `configs/openonu.config` | 同上 | Linux 7.4-rc6，OpenONU 主题；仍保留 XZ / 1024 KiB squashfs；关闭上游自带的额外 LuCI 应用；保留预编译 Rust 工具链给用户态包，同时关闭内核 Rust |
 
 Honk 的 OpenWrt 包来自 [`kenzok8/openwrt-honk`](https://github.com/kenzok8/openwrt-honk)，核心对应 [`daeuniverse/honk`](https://github.com/daeuniverse/honk)。`honk/Makefile` 下载已编译的 aarch64 核心，不在固件构建里现场编 Rust。
 
 OpenONU 的 Linux 7.4-rc6 把 dae v2.1.3 做成用户态软件包，并且只在 Airoha / ZTE 配置里启用。RTL9617C 配置关闭 `DEBUG_INFO` / BTF / dae，以遵守 48 MiB `.itb` 与 16 MiB kernel `Image` 窗口。Honk 仍需单独打包 `honk` 与 `luci-app-honk`。本仓库给 OpenONU 的 RTL9617C 固件同样接入 Honk，因此会打开 BTF。这可能让 OpenONU 镜像超出上游窗口，刷机前需要核对该次产物体积。
 
-OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。
+OpenONU 构建会额外执行上游的 `scripts/patch-feeds.py`。OpenONU 在选中 Rust 工具链后会默认打开 `CONFIG_KERNEL_RUST`；Linux 7.4-rc6 的内核 `syncconfig` 遇到未写入的新 Rust 符号会在 CI 里交互失败。`configs/openonu.config` 因此按上游 `configs/rtl9617c.config` 关闭内核 Rust 以及 bindgen / cbindgen / corrosion，用户态 `rtl9617c-pon-control` 仍走预编译 Rust 工具链。
 
 ---
 
