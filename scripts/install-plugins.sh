@@ -92,9 +92,36 @@ ADD_HONK=true
 #   LuCI: OpenONU luci-app-honk + luci-lib-daeuniverse
 #   OpenONU 用 in-tree 包；lyq1996 / crysister 从 OpenONU main
 #   sparse-checkout 同一套目录，保证三份源码版本一致。
-#   v2ray-geoip / v2ray-geosite 由官方 packages feed 的
-#   v2ray-geodata 提供，不再额外克隆第三方 geo 包。
+#   预置 v2ray-geoip / v2ray-geosite 不打进固件；需要时再在线更新。
 # ---------------------------------------------------------
+strip_honk_prebuilt_geo() {
+  local honk_mk="package/network/services/honk/Makefile"
+
+  if [ ! -f "$honk_mk" ]; then
+    echo "::error::honk/Makefile 不存在，无法去掉预置 geo 数据库"
+    exit 1
+  fi
+
+  # 去掉对预置 geo 包的依赖，避免 squashfs 再装 v2ray-geoip / v2ray-geosite。
+  sed -i -E 's/[[:space:]]*\+v2ray-geoip//g; s/[[:space:]]*\+v2ray-geosite//g' "$honk_mk"
+  # 去掉指向 v2ray geo 数据的悬空符号链接；保留 /usr/share/honk 供运行时下载。
+  sed -i -E '/\$\(LN\)[[:space:]]+\.\.\/v2ray\/geoip\.dat/d; /\$\(LN\)[[:space:]]+\.\.\/v2ray\/geosite\.dat/d' "$honk_mk"
+
+  if grep -qE '\+v2ray-geoip|\+v2ray-geosite' "$honk_mk"; then
+    echo "::error::honk/Makefile 仍依赖 v2ray-geoip / v2ray-geosite"
+    exit 1
+  fi
+  if grep -qE 'usr/share/honk/geo(ip|site)\.dat' "$honk_mk"; then
+    echo "::error::honk/Makefile 仍安装 geoip.dat / geosite.dat 符号链接"
+    exit 1
+  fi
+  if ! grep -q '$(INSTALL_DIR) $(1)/usr/share/honk' "$honk_mk"; then
+    echo "::error::honk/Makefile 缺少 /usr/share/honk 目录安装"
+    exit 1
+  fi
+  echo "✅ 已从 honk 去掉预置 v2ray-geoip / v2ray-geosite"
+}
+
 install_openonu_honk_packages() {
   local honk_mk="package/network/services/honk/Makefile"
   local luci_mk="package/luci-app-honk/Makefile"
@@ -140,12 +167,59 @@ install_openonu_honk_packages() {
 
 if [ "$ADD_HONK" = "true" ]; then
   install_openonu_honk_packages
+  strip_honk_prebuilt_geo
 fi
 
 # ---------------------------------------------------------
 # OpenClash（vernesong/OpenClash）
 # 仓库结构：根目录下有 luci-app-openclash/，需挪到 package/custom
+# 预置 GeoSite.dat / Country.mmdb 等不打进 squashfs，运行时再在线更新。
 # ---------------------------------------------------------
+strip_openclash_prebuilt_geo() {
+  local oc_dir="$PKG_DIR/luci-app-openclash"
+  local geo_dir="$oc_dir/root/etc/openclash"
+  local mk="$oc_dir/Makefile"
+  local leftover=""
+
+  if [ ! -d "$geo_dir" ]; then
+    echo "::error::luci-app-openclash 缺少 root/etc/openclash"
+    exit 1
+  fi
+  if [ ! -f "$mk" ]; then
+    echo "::error::luci-app-openclash/Makefile 不存在"
+    exit 1
+  fi
+
+  # Makefile 用 $(CP) root/* 整树安装；按文件名硬装缺失的 Geo 库会让打包失败。
+  if grep -Eq 'GeoSite\.dat|GeoIP\.dat|Country\.mmdb|GeoASN\.mmdb|ASN\.mmdb|GeoLite2-ASN\.mmdb' "$mk"; then
+    echo "::error::luci-app-openclash/Makefile 仍按文件名安装 Geo 数据库，去掉预置文件后会失败"
+    grep -nE 'GeoSite\.dat|GeoIP\.dat|Country\.mmdb|GeoASN\.mmdb|ASN\.mmdb|GeoLite2-ASN\.mmdb' "$mk" || true
+    exit 1
+  fi
+
+  echo "--- OpenClash root/etc/openclash 预置文件 ---"
+  find "$geo_dir" -maxdepth 1 -type f -printf '  %s\t%f\n' | sort
+
+  # 当前上游带 GeoSite.dat / Country.mmdb；同时清掉可能出现的 GeoIP / ASN 库。
+  find "$geo_dir" -maxdepth 1 -type f \( \
+      -iname 'GeoSite.dat' -o -iname 'GeoIP.dat' \
+      -o -iname 'geosite.dat' -o -iname 'geoip.dat' \
+      -o -iname 'Country.mmdb' -o -iname 'GeoASN.mmdb' \
+      -o -iname 'ASN.mmdb' -o -iname 'GeoLite2-ASN.mmdb' \
+      -o -iname 'Geo*.dat' -o -iname 'Geo*.mmdb' \
+    \) -print -delete | sed 's/^/  去掉 /'
+
+  leftover="$(find "$geo_dir" -maxdepth 1 -type f \( \
+      -iname 'Geo*.dat' -o -iname '*.mmdb' -o -iname 'geoip.dat' -o -iname 'geosite.dat' \
+    \) -print)"
+  if [ -n "$leftover" ]; then
+    echo "::error::OpenClash 仍残留预置 Geo 数据库:"
+    printf '%s\n' "$leftover"
+    exit 1
+  fi
+  echo "✅ 已去掉 OpenClash 预置 Geo 数据库，运行时可再在线更新"
+}
+
 if [ "$ADD_OPENCLASH" = "true" ]; then
   echo "::warning::OpenClash 依赖 bash/ruby/ruby-yaml 等，编译时间会明显变长"
   if clone https://github.com/vernesong/OpenClash "$PKG_DIR/OpenClash" master; then
@@ -156,6 +230,7 @@ if [ "$ADD_OPENCLASH" = "true" ]; then
       echo "::error::luci-app-openclash/Makefile 不存在"
       exit 1
     fi
+    strip_openclash_prebuilt_geo
     echo "✅ 已就绪: luci-app-openclash"
   else
     echo "::error::OpenClash 拉取失败"
@@ -193,10 +268,19 @@ if [ "$ADD_HONK" = "true" ]; then
   [ -f package/network/services/honk/Makefile ] || { echo "::error::honk 未就绪"; exit 1; }
   [ -f package/luci-app-honk/Makefile ] || { echo "::error::luci-app-honk 未就绪"; exit 1; }
   [ -f package/luci-lib-daeuniverse/Makefile ] || { echo "::error::luci-lib-daeuniverse 未就绪"; exit 1; }
+  if grep -qE '\+v2ray-geoip|\+v2ray-geosite' package/network/services/honk/Makefile; then
+    echo "::error::honk 仍依赖预置 v2ray-geoip / v2ray-geosite"
+    exit 1
+  fi
 fi
-if [ "$ADD_OPENCLASH" = "true" ] && [ ! -f "$PKG_DIR/luci-app-openclash/Makefile" ]; then
-  echo "::error::luci-app-openclash 未拉到"
-  exit 1
+if [ "$ADD_OPENCLASH" = "true" ]; then
+  [ -f "$PKG_DIR/luci-app-openclash/Makefile" ] || { echo "::error::luci-app-openclash 未拉到"; exit 1; }
+  if find "$PKG_DIR/luci-app-openclash/root/etc/openclash" -maxdepth 1 -type f \( \
+       -iname 'Geo*.dat' -o -iname '*.mmdb' -o -iname 'geoip.dat' -o -iname 'geosite.dat' \
+     \) | grep -q .; then
+    echo "::error::luci-app-openclash 仍带预置 Geo 数据库"
+    exit 1
+  fi
 fi
 if [ "$ADD_ADGUARDHOME_LITE" = "true" ] && [ ! -f "$PKG_DIR/luci-app-adguardhome-lite/Makefile" ]; then
   echo "::error::luci-app-adguardhome-lite 未拉到"

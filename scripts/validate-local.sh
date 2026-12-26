@@ -169,6 +169,16 @@ grep -q "^CONFIG_PACKAGE_kmod-xdp-sockets-diag=y" configs/plugins.config || bad 
 grep -q "^CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" configs/base.config || bad "base.config missing separate initramfs"
 grep -q "^CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y" configs/base.config || bad "base.config missing XZ initramfs"
 grep -q "^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024" configs/base.config || bad "base.config missing 1024 KiB squashfs"
+grep -q "^# CONFIG_PACKAGE_v2ray-geoip is not set" configs/base.config || bad "base.config does not disable v2ray-geoip"
+grep -q "^# CONFIG_PACKAGE_v2ray-geosite is not set" configs/base.config || bad "base.config does not disable v2ray-geosite"
+if grep -q "^CONFIG_PACKAGE_v2ray-geoip=y" configs/base.config configs/plugins.config; then
+  bad "v2ray-geoip is still enabled in the shared firmware configs"
+fi
+if grep -q "^CONFIG_PACKAGE_v2ray-geosite=y" configs/base.config configs/plugins.config; then
+  bad "v2ray-geosite is still enabled in the shared firmware configs"
+fi
+grep -q "^# CONFIG_PACKAGE_v2ray-geoip is not set" configs/plugins.config || bad "plugins.config does not disable v2ray-geoip"
+grep -q "^# CONFIG_PACKAGE_v2ray-geosite is not set" configs/plugins.config || bad "plugins.config does not disable v2ray-geosite"
 if grep -q "CONFIG_TARGET_ROOTFS_INITRAMFS" configs/sources/openonu.config; then
   bad "openonu.config still carries shared initramfs settings"
 fi
@@ -192,7 +202,13 @@ grep -q "luci-lib-daeuniverse" scripts/install-plugins.sh || bad "install-plugin
 grep -q "separate_ramdisk" scripts/install-plugins.sh || bad "install-plugins.sh does not enable taurus separate_ramdisk"
 grep -q "packages/vmlinux-btf" scripts/install-plugins.sh || bad "install-plugins.sh does not install detached vmlinux-btf"
 grep -q "package/network/services/honk" scripts/install-plugins.sh || bad "install-plugins.sh does not install OpenONU honk"
-grep -q "v2ray-geodata" .github/actions/prepare-source/action.yml || bad "prepare-source does not require feeds v2ray-geodata"
+grep -q "strip_honk_prebuilt_geo" scripts/install-plugins.sh || bad "install-plugins.sh does not strip Honk prebuilt geo databases"
+grep -q "strip_openclash_prebuilt_geo" scripts/install-plugins.sh || bad "install-plugins.sh does not strip OpenClash prebuilt geo databases"
+grep -q 'usr/share/honk' scripts/install-plugins.sh || bad "install-plugins.sh does not keep /usr/share/honk after stripping geo symlinks"
+if grep -q "v2ray-geodata" .github/actions/prepare-source/action.yml \
+   && grep -q "honk 需要 v2ray-geoip / v2ray-geosite" .github/actions/prepare-source/action.yml; then
+  bad "prepare-source still requires feeds v2ray-geodata for honk"
+fi
 grep -q "daeuniverse/honk" scripts/install-plugins.sh || bad "install-plugins.sh missing daeuniverse/honk"
 if grep -q "已移除上游 in-tree package/network/services/honk" scripts/install-plugins.sh; then
   bad "install-plugins.sh still deletes OpenONU in-tree honk"
@@ -244,6 +260,10 @@ needed = {
     "luci-lib-daeuniverse",
     "vmlinux-btf",
 }
+banned_geo = {
+    "v2ray-geoip",
+    "v2ray-geosite",
+}
 
 def load(path):
     pkgs, banned = set(), set()
@@ -263,7 +283,15 @@ blocked = needed & base_banned
 if missing or blocked:
     sys.stderr.write(f"configs/checks/base.txt plugin mismatch missing={sorted(missing)} banned={sorted(blocked)}\n")
     sys.exit(1)
+geo_missing = banned_geo - base_banned
+geo_required = banned_geo & base_pkgs
+if geo_missing or geo_required:
+    sys.stderr.write(
+        f"configs/checks/base.txt geo mismatch missing_bans={sorted(geo_missing)} still_required={sorted(geo_required)}\n"
+    )
+    sys.exit(1)
 print(f"  ok  configs/checks/base.txt requires {sorted(needed)}")
+print(f"  ok  configs/checks/base.txt bans {sorted(banned_geo)}")
 
 for source in ("lyq1996", "crysister", "openonu"):
     pkgs, banned = load(f"configs/checks/{source}.txt")
@@ -284,6 +312,11 @@ for overlay in configs/sources/lyq1996.config configs/sources/crysister.config c
     grep -q "^CONFIG_PACKAGE_${pkg}=y" "$cfg" || bad "$(basename "$overlay") merge missing $pkg"
   done
   grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" "$cfg" || bad "$(basename "$overlay") merge missing vmlinux-btf"
+  grep -q "^# CONFIG_PACKAGE_v2ray-geoip is not set" "$cfg" || bad "$(basename "$overlay") merge did not disable v2ray-geoip"
+  grep -q "^# CONFIG_PACKAGE_v2ray-geosite is not set" "$cfg" || bad "$(basename "$overlay") merge did not disable v2ray-geosite"
+  if grep -q "^CONFIG_PACKAGE_v2ray-geoip=y" "$cfg" || grep -q "^CONFIG_PACKAGE_v2ray-geosite=y" "$cfg"; then
+    bad "$(basename "$overlay") merge still enables prebuilt v2ray geo packages"
+  fi
   grep -q "^CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" "$cfg" || bad "$(basename "$overlay") merge missing separate initramfs"
   grep -q "^# CONFIG_KERNEL_DEBUG_INFO_BTF is not set" "$cfg" || bad "$(basename "$overlay") merge did not disable in-kernel BTF"
   if grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" "$cfg"; then
@@ -368,6 +401,37 @@ if [ "${VALIDATE_PLUGIN_SOURCES:-0}" = "1" ]; then
   [ -f "$plugdir/OpenClash/luci-app-openclash/Makefile" ] || bad "OpenClash missing luci-app-openclash/Makefile"
   git clone --depth 1 -b main https://github.com/Ozero-top/luci-app-adguardhome-lite "$plugdir/agh"
   [ -f "$plugdir/agh/src/luci-app-adguardhome-lite/Makefile" ] || bad "AdGuard Home Lite layout changed"
+
+  # Run the real installer against an OpenONU-like tree (in-tree honk) and a
+  # lyq1996/crysister-like tree (sparse-checkout honk) to prove geo stripping.
+  run_plugin_strip_case() {
+    local label="$1" seed_honk="$2"
+    local tree="$plugdir/tree-$label"
+    mkdir -p "$tree/package/network/services" "$tree/target/linux/taurus/image"
+    if [ "$seed_honk" = "1" ]; then
+      cp -a "$plugdir/OpenONU/package/network/services/honk" "$tree/package/network/services/honk"
+      cp -a "$plugdir/OpenONU/package/luci-app-honk" "$tree/package/luci-app-honk"
+      cp -a "$plugdir/OpenONU/package/luci-lib-daeuniverse" "$tree/package/luci-lib-daeuniverse"
+    fi
+    (
+      cd "$tree"
+      bash "$ROOT/scripts/install-plugins.sh"
+    ) || bad "install-plugins.sh failed on $label tree"
+    grep -qE '\+v2ray-geoip|\+v2ray-geosite' "$tree/package/network/services/honk/Makefile" \
+      && bad "$label honk Makefile still depends on v2ray geo packages"
+    grep -qE 'usr/share/honk/geo(ip|site)\.dat' "$tree/package/network/services/honk/Makefile" \
+      && bad "$label honk Makefile still installs geoip.dat / geosite.dat symlinks"
+    grep -q '$(INSTALL_DIR) $(1)/usr/share/honk' "$tree/package/network/services/honk/Makefile" \
+      || bad "$label honk Makefile lost /usr/share/honk"
+    if find "$tree/package/custom/luci-app-openclash/root/etc/openclash" -maxdepth 1 -type f \( \
+         -iname 'Geo*.dat' -o -iname '*.mmdb' -o -iname 'geoip.dat' -o -iname 'geosite.dat' \
+       \) | grep -q .; then
+      bad "$label OpenClash still ships prebuilt Geo databases"
+    fi
+    echo "  ok  $label install-plugins.sh strips Honk / OpenClash prebuilt Geo databases"
+  }
+  run_plugin_strip_case openonu 1
+  run_plugin_strip_case sparse 0
   echo "  ok  plugin source trees still match install-plugins.sh"
   rm -rf "$plugdir"
 fi
@@ -446,6 +510,8 @@ for needle in (
     "CONFIG_KERNEL_RUST",
     "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE",
     "CONFIG_PACKAGE_vmlinux-btf",
+    "PACKAGE_v2ray-geoip",
+    "PACKAGE_v2ray-geosite",
 ):
     if needle not in prepare:
         errors.append(f"prepare-source missing {needle}")

@@ -19,3 +19,5 @@ kmod-tcp-bbr
 !tailscale
 !dae
 !luci-app-dae
+!v2ray-geoip
+!v2ray-geosite
