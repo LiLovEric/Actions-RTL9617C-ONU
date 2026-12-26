@@ -111,10 +111,6 @@ runs:
         if [ "$SOURCE_ID" = "openonu" ] && [ -f feeds/packages/lang/rust/Makefile ]; then
           sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
         fi
-        if ! find feeds package -path '*/v2ray-geodata/Makefile' | grep -q .; then
-          echo "::error::未找到 v2ray-geodata，honk 需要 v2ray-geoip / v2ray-geosite"
-          exit 1
-        fi
         if [ -d package/custom/v2ray-geodata ]; then
           rm -rf package/custom/v2ray-geodata
           echo "已去掉 package/custom/v2ray-geodata，避免与 feeds 重名"
@@ -329,13 +325,13 @@ runs:
             exit 1
           fi
         done
-        for sym in PACKAGE_dae PACKAGE_luci-app-dae; do
+        for sym in PACKAGE_dae PACKAGE_luci-app-dae PACKAGE_v2ray-geoip PACKAGE_v2ray-geosite; do
           if grep -q "^CONFIG_${sym}=y" .config || grep -q "^CONFIG_${sym}=m" .config; then
             echo "::error::defconfig 之后仍启用 CONFIG_${sym}"
             exit 1
           fi
         done
-        echo "已确认 separate initramfs / XZ / 1024K squashfs / vmlinux-btf / Honk，且 in-kernel BTF 与 dae 关闭"
+        echo "已确认 separate initramfs / XZ / 1024K squashfs / vmlinux-btf / Honk，且 in-kernel BTF、dae 与预置 geo 包关闭"
 
     - name: Check required packages
       shell: bash
