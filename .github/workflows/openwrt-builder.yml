@@ -140,7 +140,7 @@ jobs:
 
     - name: 工具链复用结果
       run: |
-        KEY="toolchain-v4-${{ steps.tc.outputs.fingerprint }}"
+        KEY="toolchain-v5-${{ steps.tc.outputs.fingerprint }}"
         MATCHED="${{ steps.tc.outputs.cache_matched_key }}"
         HIT="${{ steps.tc.outputs.cache_hit }}"
         HEALTH="${{ steps.tc.outputs.healthy }}"
@@ -200,6 +200,18 @@ jobs:
         make download -j8
         echo "--- 小于 1KB 的残缺文件（通常是下载失败）---"
         find dl -maxdepth 1 -type f -size -1024c -printf '%s\t%p\n' -exec rm -f {} + || true
+
+    - name: 对齐恢复后的 host tools
+      id: tc_reconcile
+      uses: ./.github/actions/toolchain-cache
+      with:
+        phase: reconcile
+        source_id: ${{ steps.prepare.outputs.SOURCE_ID }}
+        reuse: ${{ env.REUSE_TOOLCHAIN }}
+        delete_unhealthy: 'true'
+        fingerprint: ${{ steps.tc.outputs.fingerprint }}
+        cache_hit: ${{ steps.tc.outputs.cache_hit }}
+        healthy: ${{ steps.tc.outputs.healthy }}
 
     - name: Compile the firmware
       id: compile
@@ -264,7 +276,7 @@ jobs:
         reuse: ${{ env.REUSE_TOOLCHAIN }}
         fingerprint: ${{ steps.tc.outputs.fingerprint }}
         cache_hit: ${{ steps.tc.outputs.cache_hit }}
-        healthy: ${{ steps.tc.outputs.healthy }}
+        healthy: ${{ steps.tc_reconcile.outputs.healthy || steps.tc.outputs.healthy }}
 
     - name: Check space usage
       if: (!cancelled())

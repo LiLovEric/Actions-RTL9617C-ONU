@@ -44,7 +44,7 @@ PT1500-H10 与 PT1500-H01 固件不能混刷。刷机前备份原厂光模块校
 2. 选择与固件构建相同的 **source / branch**
 3. `force_rebuild=false` 且缓存可用时跳过编译
 
-缓存 key 为 `toolchain-v4-<source-id>-<fingerprint>`。恢复后检查 `staging_dir/host/.prepared`、`staging_dir/host/stamp/.tools_compile_*`、`staging_dir/toolchain-*/stamp/.gcc_final_installed`、`libtool.m4`、可执行的 `aclocal` / `autoconf` / `automake`，以及交叉 `gcc`。不健康的缓存会被丢弃并重编。
+缓存 key 为 `toolchain-v5-<source-id>-<fingerprint>`。指纹包含 `toolchain/`、`tools/` 以及会影响 host tools 集合的配置。恢复后检查 `staging_dir/host/.prepared`、`staging_dir/host/stamp/.tools_compile_*`、`.libtool_installed`、`staging_dir/toolchain-*/stamp/.gcc_final_installed`、`libtool.m4` 与 `ltoptions.m4` / `ltsugar.m4` / `ltversion.m4` / `lt~obsolete.m4`、可执行的 `aclocal` / `autoconf` / `automake` / `libtoolize` / `libtool`，以及 host `aclocal` 能否展开 `LT_INIT`。下载完成后若复用了缓存，会再跑 `tools/stamp-compile` 并复查；`tools/libtool` 若卸载了宏却因未来时间戳跳过重装，会先修复，仍失败则丢弃缓存并重编。
 
 ## 目录
 

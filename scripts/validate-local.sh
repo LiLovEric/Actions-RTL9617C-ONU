@@ -428,6 +428,8 @@ for path in (
         errors.append(f"{path} does not use prepare-source")
     if uses.count("./.github/actions/toolchain-cache") < 2:
         errors.append(f"{path} should restore and save through toolchain-cache")
+    if path.endswith("openwrt-builder.yml") and uses.count("./.github/actions/toolchain-cache") < 3:
+        errors.append(f"{path} should restore, reconcile, and save through toolchain-cache")
     if "actions/cache/restore@" in text or "actions/cache/save@" in text:
         errors.append(f"{path} still inlines toolchain cache restore/save steps")
     if ".github/scripts/" in text:
@@ -470,8 +472,8 @@ for kind, group in (("restore", restore), ("save", save)):
     key = str(with_.get("key") or "")
     cache_path = str(with_.get("path") or "")
     restore_keys = str(with_.get("restore-keys") or "")
-    if "toolchain-v4-" not in key:
-        errors.append(f"toolchain-cache {kind} key is not toolchain-v4-: {key}")
+    if "toolchain-v5-" not in key:
+        errors.append(f"toolchain-cache {kind} key is not toolchain-v5-: {key}")
     for required in (
         "staging_dir/host",
         "staging_dir/toolchain-*",
@@ -489,8 +491,14 @@ if "scripts/toolchain-fingerprint.sh" not in cache:
     errors.append("toolchain-cache does not compute the fingerprint")
 if "scripts/check-toolchain-cache.sh" not in cache:
     errors.append("toolchain-cache does not run the health check")
-if "toolchain-v3-" in cache or "toolchain-v2-" in cache:
+if "toolchain-v4-" in cache or "toolchain-v3-" in cache or "toolchain-v2-" in cache:
     errors.append("toolchain-cache still references stale cache prefixes")
+if "reconcile" not in cache:
+    errors.append("toolchain-cache does not reconcile restored host tools")
+if "tools/stamp-compile" not in pathlib.Path("scripts/check-toolchain-cache.sh").read_text():
+    errors.append("health check does not reconcile tools/stamp-compile after restore")
+if "tools" not in pathlib.Path("scripts/toolchain-fingerprint.sh").read_text() or "TOOLS_HASH" not in pathlib.Path("scripts/toolchain-fingerprint.sh").read_text():
+    errors.append("toolchain fingerprint does not hash tools/")
 if "staging_dir/.prepared" in cache:
     errors.append("toolchain-cache still requires nonexistent staging_dir/.prepared")
 
@@ -502,6 +510,10 @@ if "steps.tc.outputs.healthy" not in fw:
     errors.append("firmware summary step does not reflect the health check result")
 if "scripts/check-fit-images.py" not in fw:
     errors.append("firmware workflow does not run the FIT boot-safety gate")
+if "phase: reconcile" not in fw:
+    errors.append("firmware workflow does not reconcile restored host tools after download")
+if "steps.tc_reconcile.outputs.healthy" not in fw:
+    errors.append("firmware cache save does not use the reconcile health result")
 if "u-boot-tools" not in pathlib.Path(".github/actions/build-env/action.yml").read_text():
     errors.append("build-env does not install u-boot-tools for dumpimage")
 if "dwarves" not in pathlib.Path(".github/actions/build-env/action.yml").read_text():
@@ -510,7 +522,7 @@ if "dwarves" not in pathlib.Path(".github/actions/build-env/action.yml").read_te
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")
     sys.exit(1)
-print("  ok  workflows share prepare-source and toolchain-cache with toolchain-v4- health guards")
+print("  ok  workflows share prepare-source and toolchain-cache with toolchain-v5- health guards")
 PY
 
 make_healthy_cache() {
@@ -526,13 +538,50 @@ make_healthy_cache() {
     "$root/build_dir/toolchain-test"
   touch "$root/staging_dir/host/.prepared"
   touch "$root/staging_dir/host/stamp/.tools_compile_y"
+  touch "$root/staging_dir/host/stamp/.libtool_installed"
   touch "$root/staging_dir/toolchain-test/stamp/.gcc_final_installed"
-  touch "$root/staging_dir/host/share/aclocal/libtool.m4"
+  local macro
+  for macro in libtool.m4 ltoptions.m4 ltsugar.m4 ltversion.m4 'lt~obsolete.m4'; do
+    touch "$root/staging_dir/host/share/aclocal/$macro"
+  done
+  cat > "$root/staging_dir/host/bin/aclocal" <<'EOF'
+#!/bin/sh
+out=aclocal.m4
+prev=
+for arg in "$@"; do
+  case "$prev" in
+    --output) out=$arg ;;
+  esac
+  case "$arg" in
+    --output=*) out=${arg#--output=} ;;
+    --output) prev=--output ;;
+    *) prev= ;;
+  esac
+done
+printf '%s\n' 'm4_define([LT_INIT], [])' 'LT_INIT' > "$out"
+EOF
+  cat > "$root/staging_dir/host/bin/autoconf" <<'EOF'
+#!/bin/sh
+out=configure
+prev=
+for arg in "$@"; do
+  case "$prev" in
+    -o) out=$arg ;;
+  esac
+  case "$arg" in
+    -o) prev=-o ;;
+    *) prev= ;;
+  esac
+done
+printf '%s\n' '#!/bin/sh' '# LT_INIT expanded' > "$out"
+EOF
   local tool
-  for tool in aclocal autoconf automake; do
+  for tool in automake autoheader libtool m4; do
     printf '#!/bin/sh\nexit 0\n' > "$root/staging_dir/host/bin/$tool"
     chmod +x "$root/staging_dir/host/bin/$tool"
   done
+  printf '#!/bin/sh\necho libtoolize fake 2.5.4\n' > "$root/staging_dir/host/bin/libtoolize"
+  chmod +x "$root/staging_dir/host/bin/"*
   printf '#!/bin/sh\necho fake-gcc\n' > "$root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
   chmod +x "$root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
 }
@@ -575,8 +624,26 @@ make_healthy_cache "$health_root"
 rm -f "$health_root/staging_dir/host/bin/autoconf"
 expect_unhealthy "$health_root" 'staging_dir/host/bin/autoconf' 'missing autoconf'
 make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/host/bin/libtoolize"
+expect_unhealthy "$health_root" 'staging_dir/host/bin/libtoolize' 'missing libtoolize'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/host/share/aclocal/ltoptions.m4"
+expect_unhealthy "$health_root" 'ltoptions.m4' 'missing ltoptions.m4'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/host/stamp/.libtool_installed"
+expect_unhealthy "$health_root" 'staging_dir/host/stamp/.libtool_installed' 'missing libtool installed stamp'
+make_healthy_cache "$health_root"
+printf '#!/bin/sh\nexit 1\n' > "$health_root/staging_dir/host/bin/aclocal"
+chmod +x "$health_root/staging_dir/host/bin/aclocal"
+expect_unhealthy "$health_root" 'LT_INIT' 'aclocal cannot expand LT_INIT'
+make_healthy_cache "$health_root"
 rm -f "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
 expect_unhealthy "$health_root" 'staging_dir/toolchain-*/bin/*-gcc' 'missing cross-gcc'
+make_healthy_cache "$health_root"
+rm -f "$health_root/staging_dir/host/share/aclocal/libtool.m4"
+bash scripts/check-toolchain-cache.sh repair "$health_root" >/tmp/tc-repair.out
+[ ! -e "$health_root/staging_dir/host/stamp/.libtool_installed" ] || bad "repair left .libtool_installed after missing libtool.m4"
+echo "  ok  repair drops .libtool_installed when libtool macros are missing"
 
 make_healthy_cache "$health_root"
 bash scripts/check-toolchain-cache.sh discard "$health_root" >/tmp/tc-discard.out
