@@ -542,9 +542,15 @@ make_healthy_cache() {
   touch "$root/staging_dir/toolchain-test/stamp/.gcc_final_installed"
   local macro
   for macro in libtool.m4 ltoptions.m4 ltsugar.m4 ltversion.m4 'lt~obsolete.m4'; do
-    touch "$root/staging_dir/host/share/aclocal/$macro"
+    printf '%s\n' '# serial 1 LT_INIT' 'AC_DEFUN([LT_INIT], [])' > "$root/staging_dir/host/share/aclocal/$macro"
   done
+  # Match OpenWrt's host aclocal wrapper: without STAGING_DIR_HOST this
+  # expands to /bin/aclocal.real and a healthy tree fails the LT_INIT probe.
   cat > "$root/staging_dir/host/bin/aclocal" <<'EOF'
+#!/usr/bin/env sh
+${STAGING_DIR_HOST}/bin/aclocal.real $ACLOCAL_INCLUDE $@
+EOF
+  cat > "$root/staging_dir/host/bin/aclocal.real" <<'EOF'
 #!/bin/sh
 out=aclocal.m4
 prev=
@@ -558,10 +564,23 @@ for arg in "$@"; do
     *) prev= ;;
   esac
 done
+macro="${STAGING_DIR_HOST}/share/aclocal/libtool.m4"
+if [ ! -f "$macro" ]; then
+  echo "aclocal.real: libtool.m4 is missing" >&2
+  exit 1
+fi
+if ! grep -q 'LT_INIT' "$macro"; then
+  echo "aclocal.real: libtool.m4 is broken" >&2
+  exit 1
+fi
 printf '%s\n' 'm4_define([LT_INIT], [])' 'LT_INIT' > "$out"
 EOF
   cat > "$root/staging_dir/host/bin/autoconf" <<'EOF'
 #!/bin/sh
+if [ -z "${STAGING_DIR_HOST:-}" ]; then
+  echo "autoconf: STAGING_DIR_HOST is required" >&2
+  exit 1
+fi
 out=configure
 prev=
 for arg in "$@"; do
@@ -636,6 +655,16 @@ make_healthy_cache "$health_root"
 printf '#!/bin/sh\nexit 1\n' > "$health_root/staging_dir/host/bin/aclocal"
 chmod +x "$health_root/staging_dir/host/bin/aclocal"
 expect_unhealthy "$health_root" 'LT_INIT' 'aclocal cannot expand LT_INIT'
+make_healthy_cache "$health_root"
+printf '%s\n' 'this is not a valid m4 macro file' > "$health_root/staging_dir/host/share/aclocal/libtool.m4"
+expect_unhealthy "$health_root" 'libtool.m4' 'broken libtool.m4'
+make_healthy_cache "$health_root"
+: > "$health_root/staging_dir/host/share/aclocal/libtool.m4"
+expect_unhealthy "$health_root" 'libtool.m4' 'empty libtool.m4'
+make_healthy_cache "$health_root"
+printf '#!/bin/sh\necho "aclocal.real: simulated failure" >&2\nexit 1\n' > "$health_root/staging_dir/host/bin/aclocal.real"
+chmod +x "$health_root/staging_dir/host/bin/aclocal.real"
+expect_unhealthy "$health_root" 'simulated failure' 'aclocal probe captures stderr'
 make_healthy_cache "$health_root"
 rm -f "$health_root/staging_dir/toolchain-test/bin/aarch64-openwrt-linux-musl-gcc"
 expect_unhealthy "$health_root" 'staging_dir/toolchain-*/bin/*-gcc' 'missing cross-gcc'
