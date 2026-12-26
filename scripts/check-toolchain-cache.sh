@@ -8,11 +8,15 @@
 # 不会在 staging_dir/ 根目录写 .prepared。完成戳在已缓存的 host / toolchain 目录里。
 #
 # 用法：
-#   check-toolchain-cache.sh check   [openwrt 目录]
-#   check-toolchain-cache.sh discard [openwrt 目录]
+#   check-toolchain-cache.sh check     [openwrt 目录]
+#   check-toolchain-cache.sh discard   [openwrt 目录]
+#   check-toolchain-cache.sh repair    [openwrt 目录]
+#   check-toolchain-cache.sh reconcile [openwrt 目录]
 #
 # check：全部通过则打印 healthy=true 并退出 0；否则把失败项打到 stderr，退出 1。
 # discard：删掉恢复出来的 host / toolchain 目录，让 make 从头重编。
+# repair：libtool 宏缺失时去掉 .libtool_installed，让 tools/libtool 重新安装。
+# reconcile：先 tools/stamp-compile，再检查；不健康则 repair 并重编 libtool。
 #
 
 set -euo pipefail
@@ -21,7 +25,7 @@ CMD="${1:-}"
 TOPDIR="${2:-/workdir/openwrt}"
 
 usage() {
-	echo "用法: $0 check|discard [openwrt 目录]" >&2
+	echo "用法: $0 check|discard|repair|reconcile [openwrt 目录]" >&2
 	exit 2
 }
 
@@ -54,6 +58,84 @@ first_match() {
 	return 1
 }
 
+host_bin() {
+	printf '%s\n' "$TOPDIR/staging_dir/host/bin/$1"
+}
+
+aclocal_dir() {
+	printf '%s\n' "$TOPDIR/staging_dir/host/share/aclocal"
+}
+
+require_host_tool() {
+	local tool="$1"
+	local path
+	path="$(host_bin "$tool")"
+	if [ ! -x "$path" ]; then
+		fail_item "staging_dir/host/bin/$tool 不存在或不可执行"
+		return 1
+	fi
+	return 0
+}
+
+require_aclocal_macro() {
+	local macro="$1"
+	if [ ! -f "$(aclocal_dir)/$macro" ]; then
+		fail_item "staging_dir/host/share/aclocal/$macro 不存在"
+		return 1
+	fi
+	return 0
+}
+
+# OpenWrt package autoreconf 依赖 host aclocal 能展开 LT_INIT。
+# 只检查文件存在不够：宏文件损坏或 aclocal 搜不到时，musl-fts 仍会在
+# automake 阶段报 LIBTOOL undefined。
+probe_libtool_macros() {
+	local aclocal autoconf tmp
+	aclocal="$(host_bin aclocal)"
+	autoconf="$(host_bin autoconf)"
+
+	if [ ! -x "$aclocal" ]; then
+		fail_item "staging_dir/host/bin/aclocal 不存在或不可执行"
+		return 1
+	fi
+
+	tmp="$(mktemp -d)"
+	cat > "$tmp/configure.ac" <<'EOF'
+AC_INIT([rtl9617c-libtool-probe], [0])
+LT_INIT
+AC_CONFIG_FILES([Makefile])
+AC_OUTPUT
+EOF
+
+	if ! (cd "$tmp" && "$aclocal" -I "$(aclocal_dir)" --output=aclocal.m4) >/dev/null 2>&1; then
+		fail_item "host aclocal 无法展开 LT_INIT"
+		rm -rf "$tmp"
+		return 1
+	fi
+
+	if [ ! -f "$tmp/aclocal.m4" ] || ! grep -Eq 'LT_INIT|AC_PROG_LIBTOOL|_LT_DECL|LT_INIT_DECL' "$tmp/aclocal.m4"; then
+		fail_item "host aclocal 找不到 LT_INIT / AC_PROG_LIBTOOL"
+		rm -rf "$tmp"
+		return 1
+	fi
+
+	if [ -x "$autoconf" ]; then
+		if ! (cd "$tmp" && "$autoconf" --prepend-include="$(aclocal_dir)" -o configure.probe) >/dev/null 2>&1; then
+			fail_item "host autoconf 无法生成含 LT_INIT 的 configure"
+			rm -rf "$tmp"
+			return 1
+		fi
+		if [ ! -f "$tmp/configure.probe" ] || grep -q '^LT_INIT$' "$tmp/configure.probe"; then
+			fail_item "生成的 configure 仍含未展开的 LT_INIT"
+			rm -rf "$tmp"
+			return 1
+		fi
+	fi
+
+	rm -rf "$tmp"
+	return 0
+}
+
 check_health() {
 	FAILS=()
 
@@ -65,20 +147,31 @@ check_health() {
 		fail_item "staging_dir/host/stamp/.tools_compile_* 不存在"
 	fi
 
+	if [ ! -e "$TOPDIR/staging_dir/host/stamp/.libtool_installed" ]; then
+		fail_item "staging_dir/host/stamp/.libtool_installed 不存在"
+	fi
+
 	if ! first_match "$TOPDIR/staging_dir/toolchain-*/stamp/.gcc_final_installed" >/dev/null; then
 		fail_item "staging_dir/toolchain-*/stamp/.gcc_final_installed 不存在"
 	fi
 
-	if [ ! -f "$TOPDIR/staging_dir/host/share/aclocal/libtool.m4" ]; then
-		fail_item "staging_dir/host/share/aclocal/libtool.m4 不存在"
-	fi
+	local macro
+	for macro in libtool.m4 ltoptions.m4 ltsugar.m4 ltversion.m4 lt~obsolete.m4; do
+		require_aclocal_macro "$macro" || true
+	done
 
 	local tool
-	for tool in aclocal autoconf automake; do
-		if [ ! -x "$TOPDIR/staging_dir/host/bin/$tool" ]; then
-			fail_item "staging_dir/host/bin/$tool 不存在或不可执行"
-		fi
+	for tool in aclocal autoconf automake autoheader libtoolize libtool m4; do
+		require_host_tool "$tool" || true
 	done
+
+	if [ -x "$(host_bin libtoolize)" ] && ! "$(host_bin libtoolize)" --version >/dev/null 2>&1; then
+		fail_item "staging_dir/host/bin/libtoolize 无法执行 --version"
+	fi
+
+	if [ "${#FAILS[@]}" -eq 0 ]; then
+		probe_libtool_macros || true
+	fi
 
 	local gcc="" candidate
 	shopt -s nullglob
@@ -122,12 +215,75 @@ discard_cache() {
 	echo "已删除损坏的工具链缓存目录: $TOPDIR"
 }
 
+repair_libtool() {
+	local missing=0
+	local macro
+	for macro in libtool.m4 ltoptions.m4 ltsugar.m4 ltversion.m4 lt~obsolete.m4; do
+		if [ ! -f "$(aclocal_dir)/$macro" ]; then
+			missing=1
+			break
+		fi
+	done
+
+	if [ "$missing" -eq 0 ] && [ -e "$TOPDIR/staging_dir/host/stamp/.libtool_installed" ]; then
+		echo "libtool 宏完整，无需修复"
+		return 0
+	fi
+
+	# tools/libtool 的 Prepare/Configure 会卸载 aclocal 宏。若
+	# .libtool_installed 仍指向未来，make 会跳过重新安装。
+	rm -f "$TOPDIR/staging_dir/host/stamp/.libtool_installed"
+	echo "已移除 staging_dir/host/stamp/.libtool_installed，准备重新安装 host libtool"
+}
+
+reconcile_cache() {
+	if [ ! -f "$TOPDIR/.config" ]; then
+		echo "缺少 $TOPDIR/.config，无法 reconcile 工具链缓存" >&2
+		return 1
+	fi
+
+	echo "对齐恢复后的 host tools：make tools/stamp-compile"
+	if ! make -C "$TOPDIR" -j"$(nproc)" tools/stamp-compile; then
+		echo "tools/stamp-compile 失败，改为从头编译工具链" >&2
+		discard_cache
+		return 1
+	fi
+
+	if check_health; then
+		echo "tools/stamp-compile 之后缓存仍健康"
+		return 0
+	fi
+
+	echo "tools/stamp-compile 之后 libtool/autotools 不完整，尝试修复" >&2
+	repair_libtool
+	if ! make -C "$TOPDIR" -j"$(nproc)" tools/libtool/compile; then
+		echo "重新安装 tools/libtool 失败，改为从头编译工具链" >&2
+		discard_cache
+		return 1
+	fi
+
+	if check_health; then
+		echo "已重新安装 host libtool，缓存恢复健康"
+		return 0
+	fi
+
+	echo "修复后缓存仍不健康，已丢弃并改为从头编译" >&2
+	discard_cache
+	return 1
+}
+
 case "$CMD" in
 	check)
 		check_health
 		;;
 	discard)
 		discard_cache
+		;;
+	repair)
+		repair_libtool
+		;;
+	reconcile)
+		reconcile_cache
 		;;
 	*)
 		usage

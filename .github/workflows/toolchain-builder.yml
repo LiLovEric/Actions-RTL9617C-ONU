@@ -104,7 +104,7 @@ jobs:
     - name: 决定是否编译工具链
       id: check
       run: |
-        KEY="toolchain-v4-${{ steps.tc.outputs.fingerprint }}"
+        KEY="toolchain-v5-${{ steps.tc.outputs.fingerprint }}"
         HIT="${{ steps.tc.outputs.cache_hit }}"
         HEALTH="${{ steps.tc.outputs.healthy }}"
         echo "要查的 key: $KEY"

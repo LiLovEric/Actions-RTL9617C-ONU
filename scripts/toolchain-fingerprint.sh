@@ -80,6 +80,36 @@ if [ -z "$TREE_HASH" ]; then
 fi
 
 # ---------------------------------------------------------------
+# 2b) tools/ 目录内容指纹
+#
+#    缓存同时保存 staging_dir/host 与 build_dir/host。tools/ 里的
+#    libtool / automake / autoconf 配方一变，旧 host 工具就不能再用。
+# ---------------------------------------------------------------
+if [ -d tools ]; then
+	TOOLS_HASH=$(find tools -type f ! -path '*/.*' \
+		! -name '*.orig' ! -name '*.rej' ! -name '*~' \
+		-exec md5sum {} + | awk '{print $1}' | LC_ALL=C sort | md5sum | cut -c1-16)
+else
+	echo "::error::$TOPDIR/tools 目录不存在" >&2
+	exit 1
+fi
+
+if [ -z "$TOOLS_HASH" ]; then
+	echo "::error::tools/ 目录哈希计算失败" >&2
+	exit 1
+fi
+
+# ---------------------------------------------------------------
+# 2c) 会影响 host tools 集合或 stamp 名的配置
+#
+#    tools/Makefile 用 tools_enabled 生成 .tools_compile_*。
+#    initramfs 压缩、CCACHE、Rust host tools 等会改变这串名字。
+# ---------------------------------------------------------------
+HOSTCFG=$({ grep -E '^CONFIG_(AUTOREMOVE|AUTOREBUILD|CCACHE|BUILD_ALL_HOST_TOOLS|USE_RUST_TOOLCHAIN|USE_RUST_BUILD|USE_RUST_PREBUILT|USE_RUST_HOST|DWARVES|EXTERNAL_TOOLCHAIN|GCC_USE_GRAPHITE|USE_LLVM_BUILD|USE_MOLD|EFI_IMAGES|SDK|TARGET_INITRAMFS_COMPRESSION_[A-Z0-9_]+)=' .config || true; } \
+	| LC_ALL=C sort | md5sum | cut -c1-16)
+HOSTCFG=${HOSTCFG:-none}
+
+# ---------------------------------------------------------------
 # 3) 拼指纹
 #
 #    刻意不含：机型（TARGET_DEVICE）、包列表、主机名、时区
@@ -87,13 +117,15 @@ fi
 #    —— 实测 an7581 / an7583 两个官方 config defconfig 后的
 #       GCC/BINUTILS/LIBC/SUFFIX 完全一致。
 # ---------------------------------------------------------------
-FPRINT="${GCCV}-${BINV}-${LIBC}-${BUILDER}-${TREE_HASH}"
+FPRINT="${GCCV}-${BINV}-${LIBC}-${BUILDER}-${TREE_HASH}-${TOOLS_HASH}-${HOSTCFG}"
 
 ARCH=$(get_cfg ARCH)
 CPU=$(get_cfg CPU_TYPE)
 
 echo "gcc=${GCCV} binutils=${BINV} libc=${LIBC} build_version=${BUILDER}"
 echo "toolchain 目录哈希=${TREE_HASH}"
+echo "tools 目录哈希=${TOOLS_HASH}"
+echo "host tools 配置哈希=${HOSTCFG}"
 echo "工具链目录名=toolchain-${ARCH}_${CPU}_gcc-${GCCV}_${LIBC}"
 echo "指纹=${FPRINT}"
 

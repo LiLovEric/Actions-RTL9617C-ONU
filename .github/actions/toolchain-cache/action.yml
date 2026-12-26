@@ -1,9 +1,9 @@
 name: Toolchain cache
-description: Restore or save the toolchain-v4 cache after fingerprint and health checks.
+description: Restore, reconcile, or save the toolchain-v5 cache after fingerprint and health checks.
 
 inputs:
   phase:
-    description: restore or save
+    description: restore, reconcile, or save
     required: true
   source_id:
     description: Short source id used in the cache fingerprint
@@ -41,7 +41,7 @@ outputs:
   cache_matched_key:
     value: ${{ steps.restore.outputs.cache-matched-key }}
   healthy:
-    value: ${{ steps.health.outputs.healthy }}
+    value: ${{ steps.reconcile.outputs.healthy || steps.reconcile_skip.outputs.healthy || steps.health.outputs.healthy }}
   ready:
     value: ${{ steps.ready.outputs.ready }}
 
@@ -71,7 +71,7 @@ runs:
           ${{ inputs.openwrt_dir }}/staging_dir/toolchain-*
           ${{ inputs.openwrt_dir }}/build_dir/toolchain-*
           ${{ inputs.openwrt_dir }}/build_dir/host
-        key: toolchain-v4-${{ steps.fp.outputs.fingerprint }}
+        key: toolchain-v5-${{ steps.fp.outputs.fingerprint }}
 
     - name: Fix restored cache timestamps
       if: inputs.phase == 'restore' && inputs.reuse == 'true' && steps.restore.outputs.cache-matched-key != ''
@@ -91,10 +91,12 @@ runs:
         find $DIRS -type f \
           ! -path '*/stamp/*' ! -name '.built*' ! -name '.configured*' \
           ! -name '.prepared*' ! -name '.installed*' \
+          ! -name '.quilt_checked' ! -name '.quilt_used' \
           -exec touch -h {} + 2>/dev/null || true
 
         find $DIRS \( -path '*/stamp/*' -o -name '.built*' -o -name '.configured*' \
-             -o -name '.prepared*' -o -name '.installed*' \) \
+             -o -name '.prepared*' -o -name '.installed*' \
+             -o -name '.quilt_checked' -o -name '.quilt_used' \) \
           -exec touch -h -d "$FUT" {} + 2>/dev/null || true
 
         if [ -e staging_dir/host/.prepared ]; then
@@ -110,7 +112,7 @@ runs:
       shell: bash
       env:
         OPENWRT_DIR: ${{ inputs.openwrt_dir }}
-        CACHE_KEY: toolchain-v4-${{ steps.fp.outputs.fingerprint }}
+        CACHE_KEY: toolchain-v5-${{ steps.fp.outputs.fingerprint }}
         DELETE_UNHEALTHY: ${{ inputs.delete_unhealthy }}
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -132,6 +134,48 @@ runs:
           fi
         fi
 
+    - name: Reconcile restored host tools
+      id: reconcile
+      if: >-
+        inputs.phase == 'reconcile'
+        && inputs.reuse == 'true'
+        && inputs.cache_hit == 'true'
+        && inputs.healthy != 'false'
+      shell: bash
+      env:
+        OPENWRT_DIR: ${{ inputs.openwrt_dir }}
+        CACHE_KEY: toolchain-v5-${{ inputs.fingerprint }}
+        DELETE_UNHEALTHY: ${{ inputs.delete_unhealthy }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        CHECK="$GITHUB_WORKSPACE/scripts/check-toolchain-cache.sh"
+        if OUT=$(bash "$CHECK" reconcile "$OPENWRT_DIR" 2>&1); then
+          echo "healthy=true" >> "$GITHUB_OUTPUT"
+          echo "恢复的工具链缓存在 tools/stamp-compile 之后仍可用"
+          echo "$OUT"
+        else
+          echo "healthy=false" >> "$GITHUB_OUTPUT"
+          echo "::warning::恢复的工具链缓存在 tools 对齐后不健康，已丢弃并改为从头编译。失败项: ${OUT}"
+          echo "$OUT"
+          if [ "$DELETE_UNHEALTHY" = "true" ] && [ -n "${CACHE_KEY:-}" ]; then
+            if gh cache delete "$CACHE_KEY" --repo "$GITHUB_REPOSITORY"; then
+              echo "已删除损坏的远程缓存: $CACHE_KEY"
+            else
+              echo "::warning::无法删除损坏的远程缓存 $CACHE_KEY，本次重编后可能无法覆盖写入"
+            fi
+          fi
+        fi
+
+    - name: Keep restore health when reconcile is skipped
+      id: reconcile_skip
+      if: >-
+        inputs.phase == 'reconcile'
+        && (inputs.reuse != 'true' || inputs.cache_hit != 'true' || inputs.healthy == 'false')
+      shell: bash
+      run: |
+        echo "healthy=${{ inputs.healthy }}" >> "$GITHUB_OUTPUT"
+        echo "未复用缓存或恢复阶段已判定不健康，跳过 tools 对齐"
+
     - name: Check toolchain cache before save
       id: ready
       if: inputs.phase == 'save' && inputs.reuse == 'true' && inputs.fingerprint != ''
@@ -142,11 +186,11 @@ runs:
         CHECK="$GITHUB_WORKSPACE/scripts/check-toolchain-cache.sh"
         if OUT=$(bash "$CHECK" check "$OPENWRT_DIR" 2>&1); then
           echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "工具链完整，允许写入 toolchain-v4 缓存"
+          echo "工具链完整，允许写入 toolchain-v5 缓存"
           echo "$OUT"
         else
           echo "ready=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::工具链不完整或已损坏，跳过保存 toolchain-v4 缓存。失败项: ${OUT}"
+          echo "::warning::工具链不完整或已损坏，跳过保存 toolchain-v5 缓存。失败项: ${OUT}"
         fi
 
     - name: Save toolchain cache
@@ -163,4 +207,4 @@ runs:
           ${{ inputs.openwrt_dir }}/staging_dir/toolchain-*
           ${{ inputs.openwrt_dir }}/build_dir/toolchain-*
           ${{ inputs.openwrt_dir }}/build_dir/host
-        key: toolchain-v4-${{ inputs.fingerprint }}
+        key: toolchain-v5-${{ inputs.fingerprint }}
