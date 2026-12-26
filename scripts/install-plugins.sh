@@ -10,6 +10,8 @@
 
 set -o pipefail
 
+BUILDER_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
 echo "=========================================="
 echo "拉取模板插件 (install-plugins.sh - RTL9617C ONU)"
 echo "=========================================="
@@ -21,6 +23,48 @@ for IMG_MK in target/linux/taurus/image/Makefile target/linux/rtl9617c/image/Mak
     echo "✅ 已修正 $IMG_MK 中的 conntrack-tools -> conntrack"
   fi
 done
+
+# lyq1996 / crysister taurus 目前 FEATURES 只有 ramdisk，Kconfig 不会选出
+# USES_SEPARATE_INITRAMFS。image/Makefile 已经用 fit ... with-initrd，
+# include/image-commands.mk 在 CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
+# 时会写入独立 initrd 节点。把 ramdisk 换成 separate_ramdisk 即可，
+# 不必改 image/Makefile。OpenONU rtl9617c 已经是 separate_ramdisk。
+for TMK in target/linux/taurus/Makefile target/linux/rtl9617c/Makefile; do
+  if [ -f "$TMK" ] && grep -q '^FEATURES:=' "$TMK"; then
+    if grep -q 'separate_ramdisk' "$TMK"; then
+      echo "✅ $TMK 已启用 separate_ramdisk"
+    elif grep -qw 'ramdisk' "$TMK"; then
+      sed -i 's/\bramdisk\b/separate_ramdisk/' "$TMK"
+      echo "✅ 已将 $TMK 的 ramdisk 改为 separate_ramdisk"
+    fi
+  fi
+done
+
+# OpenONU 主线自带 honk / luci-app-honk，与模板 kenzok8 包重名。
+# 先删掉 in-tree 副本，再拉共用模板，避免 scan.mk 重复定义。
+if [ -d package/network/services/honk ]; then
+  rm -rf package/network/services/honk
+  echo "✅ 已移除上游 in-tree package/network/services/honk，改用模板包"
+fi
+if [ -d package/luci-app-honk ]; then
+  rm -rf package/luci-app-honk
+  echo "✅ 已移除上游 in-tree package/luci-app-honk，改用模板包"
+fi
+
+# OpenONU 自带 package/kernel/vmlinux-btf；lyq1996 / crysister 没有。
+# 缺包时拷入本仓库的 Linux 6.18/7.4 兼容副本。
+if [ -f package/kernel/vmlinux-btf/Makefile ]; then
+  echo "✅ 上游已带 package/kernel/vmlinux-btf"
+else
+  if [ ! -f "$BUILDER_ROOT/packages/vmlinux-btf/Makefile" ]; then
+    echo "::error::缺少 packages/vmlinux-btf，无法为当前源码提供 detached BTF"
+    exit 1
+  fi
+  mkdir -p package/kernel
+  rm -rf package/kernel/vmlinux-btf
+  cp -a "$BUILDER_ROOT/packages/vmlinux-btf" package/kernel/vmlinux-btf
+  echo "✅ 已安装 packages/vmlinux-btf -> package/kernel/vmlinux-btf"
+fi
 
 PKG_DIR="package/custom"
 mkdir -p "$PKG_DIR"

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Compile shadow BTF translation units using the target kernel's exact
+# KBUILD_CFLAGS (ABI, -fms-extensions, arch flags, generated headers),
+# adding DWARF-4 debug info so pahole can encode detached CO-RE BTF
+# without inflating the uncompressed kernel Image.
+ccflags-y := -g -gdwarf-4 -fno-eliminate-unused-debug-types \
+	-Wno-error -Wno-unused-function -Wno-unused-variable -I$(srctree)
+
+obj-m := shadow_btf_core.o shadow_btf_modules.o shadow_btf_private.o

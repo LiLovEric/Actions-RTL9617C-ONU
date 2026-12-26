@@ -60,7 +60,8 @@ runs:
           pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons \
           squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto \
           xxd zlib1g-dev libgnutls28-dev libjson-c-dev libyaml-dev \
-          dwarves zstd libdw-dev libzstd-dev file time bc kmod uuid-dev
+          dwarves zstd libdw-dev libzstd-dev file time bc kmod uuid-dev \
+          u-boot-tools
         # 注意 1：模板原版这行里带 python2.7，24.04 已经没有该包，
         #         留着会让整条 apt install 直接失败，所以不要加回去。
         # 注意 2：24.04 用 libncurses5-dev 会通过 transitional package 装到
@@ -80,6 +81,16 @@ runs:
         echo "$CARGO_BIN_DIR" >> "$GITHUB_PATH"
         echo "✅ Rust 就绪: $(rustc --version) / $(cargo --version)"
         echo "✅ LLVM 就绪: $(clang --version | head -1)"
+        if ! command -v pahole >/dev/null 2>&1; then
+          echo "::error::dwarves 未提供 pahole，vmlinux-btf 无法生成 detached BTF"
+          exit 1
+        fi
+        echo "✅ pahole 就绪: $(pahole --version | head -1)"
+        if ! command -v dumpimage >/dev/null 2>&1; then
+          echo "::error::u-boot-tools 未提供 dumpimage，无法检查 FIT 镜像"
+          exit 1
+        fi
+        echo "✅ dumpimage 就绪: $(dumpimage -V 2>&1 | head -1)"
 
         sudo -E apt-get -qq autoremove --purge
         sudo -E apt-get -qq clean

@@ -18,6 +18,10 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find . -path './.git' -prune -o -type f -name '*.sh' -print0)
 
+note "python syntax"
+python3 -m py_compile scripts/check-fit-images.py
+echo "  ok  scripts/check-fit-images.py"
+
 note "python yaml parse"
 python3 - <<'PY'
 import pathlib, sys
@@ -152,7 +156,22 @@ note "unified plugin template"
 for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" configs/plugins.config || bad "plugins.config missing $pkg"
 done
-grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" configs/plugins.config || bad "plugins.config missing kernel BTF for honk"
+grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" configs/plugins.config || bad "plugins.config missing detached vmlinux-btf for honk"
+grep -q "^# CONFIG_KERNEL_DEBUG_INFO is not set" configs/plugins.config || bad "plugins.config does not disable in-kernel DEBUG_INFO"
+grep -q "^# CONFIG_KERNEL_DEBUG_INFO_BTF is not set" configs/plugins.config || bad "plugins.config does not disable in-kernel BTF"
+if grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" configs/plugins.config; then
+  bad "plugins.config still enables in-kernel BTF"
+fi
+for sym in KERNEL_BPF_EVENTS KERNEL_KPROBES KERNEL_KPROBE_EVENTS KERNEL_FTRACE KERNEL_CGROUPS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS; do
+  grep -q "^CONFIG_${sym}=y" configs/plugins.config || bad "plugins.config missing ${sym} for honk CO-RE"
+done
+grep -q "^CONFIG_PACKAGE_kmod-xdp-sockets-diag=y" configs/plugins.config || bad "plugins.config missing kmod-xdp-sockets-diag"
+grep -q "^CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" configs/base.config || bad "base.config missing separate initramfs"
+grep -q "^CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y" configs/base.config || bad "base.config missing XZ initramfs"
+grep -q "^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024" configs/base.config || bad "base.config missing 1024 KiB squashfs"
+if grep -q "CONFIG_TARGET_ROOTFS_INITRAMFS" configs/sources/openonu.config; then
+  bad "openonu.config still carries shared initramfs settings"
+fi
 for overlay in configs/sources/lyq1996.config configs/sources/crysister.config configs/sources/openonu.config; do
   if grep -q "CONFIG_PACKAGE_luci-app-openclash" "$overlay" \
      || grep -q "CONFIG_PACKAGE_honk" "$overlay" \
@@ -165,6 +184,10 @@ if grep -q "ADD_TEMPLATE_PLUGINS" scripts/install-plugins.sh scripts/resolve-bui
   bad "plugin integration is still gated per source"
 fi
 grep -q "kenzok8/openwrt-honk" scripts/install-plugins.sh || bad "install-plugins.sh missing kenzok8/openwrt-honk"
+grep -q "separate_ramdisk" scripts/install-plugins.sh || bad "install-plugins.sh does not enable taurus separate_ramdisk"
+grep -q "packages/vmlinux-btf" scripts/install-plugins.sh || bad "install-plugins.sh does not install detached vmlinux-btf"
+grep -q "package/network/services/honk" scripts/install-plugins.sh || bad "install-plugins.sh does not drop OpenONU in-tree honk duplicates"
+grep -q "v2ray-geodata" .github/actions/prepare-source/action.yml || bad "prepare-source does not drop duplicate v2ray-geodata"
 grep -q "daeuniverse/honk" scripts/install-plugins.sh || bad "install-plugins.sh missing daeuniverse/honk"
 grep -q "vernesong/OpenClash" scripts/install-plugins.sh || bad "install-plugins.sh missing OpenClash"
 grep -q "luci-app-adguardhome-lite" scripts/install-plugins.sh || bad "install-plugins.sh missing AdGuard Home Lite"
@@ -210,6 +233,7 @@ needed = {
     "luci-app-adguardhome-lite",
     "honk",
     "luci-app-honk",
+    "vmlinux-btf",
 }
 
 def load(path):
@@ -250,7 +274,12 @@ for overlay in configs/sources/lyq1996.config configs/sources/crysister.config c
   for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
     grep -q "^CONFIG_PACKAGE_${pkg}=y" "$cfg" || bad "$(basename "$overlay") merge missing $pkg"
   done
-  grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" "$cfg" || bad "$(basename "$overlay") merge missing BTF"
+  grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" "$cfg" || bad "$(basename "$overlay") merge missing vmlinux-btf"
+  grep -q "^CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" "$cfg" || bad "$(basename "$overlay") merge missing separate initramfs"
+  grep -q "^# CONFIG_KERNEL_DEBUG_INFO_BTF is not set" "$cfg" || bad "$(basename "$overlay") merge did not disable in-kernel BTF"
+  if grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" "$cfg"; then
+    bad "$(basename "$overlay") merge still enables in-kernel BTF"
+  fi
 done
 
 note "OpenONU extra LuCI apps stay disabled"
@@ -336,6 +365,10 @@ for f in \
   configs/checks/base.txt configs/checks/lyq1996.txt configs/checks/crysister.txt configs/checks/openonu.txt \
   scripts/install-plugins.sh scripts/resolve-build.sh scripts/merge-config.sh \
   scripts/toolchain-fingerprint.sh scripts/check-toolchain-cache.sh scripts/validate-local.sh \
+  scripts/check-fit-images.py packages/vmlinux-btf/Makefile \
+  packages/vmlinux-btf/src/Kbuild packages/vmlinux-btf/src/shadow_btf_core.c \
+  packages/vmlinux-btf/src/shadow_btf_modules.c packages/vmlinux-btf/src/shadow_btf_private.c \
+  packages/vmlinux-btf/files/build-btf.sh packages/vmlinux-btf/files/install-btf.sh \
   files/www/iptv.m3u8 \
   .github/workflows/openwrt-builder.yml \
   .github/workflows/toolchain-builder.yml \
@@ -394,6 +427,8 @@ for needle in (
     "configs/plugins.config",
     "configs/checks/base.txt",
     "CONFIG_KERNEL_RUST",
+    "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE",
+    "CONFIG_PACKAGE_vmlinux-btf",
 ):
     if needle not in prepare:
         errors.append(f"prepare-source missing {needle}")
@@ -450,6 +485,12 @@ if "ready == 'true'" not in cache and 'ready == "true"' not in cache:
 fw = pathlib.Path(".github/workflows/openwrt-builder.yml").read_text()
 if "steps.tc.outputs.healthy" not in fw:
     errors.append("firmware summary step does not reflect the health check result")
+if "scripts/check-fit-images.py" not in fw:
+    errors.append("firmware workflow does not run the FIT boot-safety gate")
+if "u-boot-tools" not in pathlib.Path(".github/actions/build-env/action.yml").read_text():
+    errors.append("build-env does not install u-boot-tools for dumpimage")
+if "dwarves" not in pathlib.Path(".github/actions/build-env/action.yml").read_text():
+    errors.append("build-env does not install dwarves/pahole for vmlinux-btf")
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")

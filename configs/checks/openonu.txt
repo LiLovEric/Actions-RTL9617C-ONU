@@ -20,3 +20,6 @@ luci-theme-openonu
 !luci-app-zte-mesh
 !luci-app-zte-pon
 !luci-app-zte-sqm
+!dae-geoip
+!dae-geosite
+!luci-lib-daeuniverse

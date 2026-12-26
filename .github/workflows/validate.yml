@@ -46,3 +46,33 @@ jobs:
           VALIDATE_PLUGIN_SOURCES: '1'
         run: |
           bash scripts/validate-local.sh
+
+  defconfig:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        source:
+          - lyq1996/rtl9617c-openwrt
+          - crysister/rtl9617c-immortalwrt
+          - OpenONU/OpenONU
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+          fetch-depth: 1
+
+      - name: 编译环境准备
+        uses: ./.github/actions/build-env
+        with:
+          tz: Asia/Shanghai
+
+      - name: 准备源码并运行 defconfig
+        uses: ./.github/actions/prepare-source
+        with:
+          source: ${{ matrix.source }}
+          branch: auto
+          model: PT1500-H01
+          config_file: auto
+          install_files: 'false'
