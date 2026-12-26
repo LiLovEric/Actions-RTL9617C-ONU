@@ -86,11 +86,59 @@ require_aclocal_macro() {
 	return 0
 }
 
+# Collapse a probe log into one stderr line so Actions can show why LT_INIT failed.
+probe_reason() {
+	local log="$1"
+	local text=""
+	if [ -f "$log" ]; then
+		text="$(tr '\n' ' ' < "$log" | sed 's/[[:space:]][[:space:]]*/ /g; s/^ //; s/ $//' | cut -c1-400)"
+	fi
+	if [ -n "$text" ]; then
+		printf ': %s' "$text"
+	fi
+}
+
+# OpenWrt's staging_dir/host/bin/aclocal is a wrapper:
+#   ${STAGING_DIR_HOST}/bin/aclocal.real $ACLOCAL_INCLUDE $@
+# Relocatable autoconf/automake also read STAGING_DIR_HOST for perl @INC,
+# m4, autom4te, and share/aclocal. A bare shell call leaves STAGING_DIR_HOST
+# empty, so the wrapper executes /bin/aclocal.real and a healthy tree looks
+# broken.
+host_autotools_env() {
+	local hostdir="$TOPDIR/staging_dir/host"
+	local include="" candidate staging_dir=""
+
+	export STAGING_DIR_HOST="$hostdir"
+	shopt -s nullglob
+	for candidate in "$TOPDIR"/staging_dir/target-*; do
+		if [ -d "$candidate" ]; then
+			staging_dir="$candidate"
+			break
+		fi
+	done
+	for candidate in "$hostdir/share/aclocal" "$hostdir"/share/aclocal-*; do
+		if [ -d "$candidate" ]; then
+			include="${include:+$include }-I $candidate"
+		fi
+	done
+	shopt -u nullglob
+
+	export STAGING_DIR="${staging_dir:-$TOPDIR/staging_dir}"
+	export PATH="$hostdir/bin:$PATH"
+	export ACLOCAL_INCLUDE="$include"
+	export ACLOCAL="$hostdir/bin/aclocal"
+	export AUTOCONF="$hostdir/bin/autoconf"
+	export AUTOMAKE="$hostdir/bin/automake"
+	export AUTOHEADER="$hostdir/bin/autoheader"
+	[ -x "$hostdir/bin/m4" ] && export M4="$hostdir/bin/m4"
+	[ -x "$hostdir/bin/autom4te" ] && export AUTOM4TE="$hostdir/bin/autom4te"
+}
+
 # OpenWrt package autoreconf 依赖 host aclocal 能展开 LT_INIT。
 # 只检查文件存在不够：宏文件损坏或 aclocal 搜不到时，musl-fts 仍会在
 # automake 阶段报 LIBTOOL undefined。
 probe_libtool_macros() {
-	local aclocal autoconf tmp
+	local aclocal autoconf tmp log
 	aclocal="$(host_bin aclocal)"
 	autoconf="$(host_bin autoconf)"
 
@@ -100,6 +148,7 @@ probe_libtool_macros() {
 	fi
 
 	tmp="$(mktemp -d)"
+	log="$tmp/probe.log"
 	cat > "$tmp/configure.ac" <<'EOF'
 AC_INIT([rtl9617c-libtool-probe], [0])
 LT_INIT
@@ -107,26 +156,40 @@ AC_CONFIG_FILES([Makefile])
 AC_OUTPUT
 EOF
 
-	if ! (cd "$tmp" && "$aclocal" -I "$(aclocal_dir)" --output=aclocal.m4) >/dev/null 2>&1; then
-		fail_item "host aclocal 无法展开 LT_INIT"
+	if ! (
+		cd "$tmp" || exit 1
+		host_autotools_env
+		"$aclocal" -I "$(aclocal_dir)" --output=aclocal.m4
+	) >"$log" 2>&1; then
+		fail_item "host aclocal 无法展开 LT_INIT$(probe_reason "$log")"
 		rm -rf "$tmp"
 		return 1
 	fi
 
-	if [ ! -f "$tmp/aclocal.m4" ] || ! grep -Eq 'LT_INIT|AC_PROG_LIBTOOL|_LT_DECL|LT_INIT_DECL' "$tmp/aclocal.m4"; then
-		fail_item "host aclocal 找不到 LT_INIT / AC_PROG_LIBTOOL"
+	if [ ! -f "$tmp/aclocal.m4" ]; then
+		fail_item "host aclocal 找不到 LT_INIT / AC_PROG_LIBTOOL: aclocal 未生成 aclocal.m4$(probe_reason "$log")"
+		rm -rf "$tmp"
+		return 1
+	fi
+
+	if ! grep -Eq 'LT_INIT|AC_PROG_LIBTOOL|_LT_DECL|LT_INIT_DECL' "$tmp/aclocal.m4"; then
+		fail_item "host aclocal 找不到 LT_INIT / AC_PROG_LIBTOOL$(probe_reason "$log")"
 		rm -rf "$tmp"
 		return 1
 	fi
 
 	if [ -x "$autoconf" ]; then
-		if ! (cd "$tmp" && "$autoconf" --prepend-include="$(aclocal_dir)" -o configure.probe) >/dev/null 2>&1; then
-			fail_item "host autoconf 无法生成含 LT_INIT 的 configure"
+		if ! (
+			cd "$tmp" || exit 1
+			host_autotools_env
+			"$autoconf" --prepend-include="$(aclocal_dir)" -o configure.probe
+		) >"$log" 2>&1; then
+			fail_item "host autoconf 无法生成含 LT_INIT 的 configure$(probe_reason "$log")"
 			rm -rf "$tmp"
 			return 1
 		fi
 		if [ ! -f "$tmp/configure.probe" ] || grep -q '^LT_INIT$' "$tmp/configure.probe"; then
-			fail_item "生成的 configure 仍含未展开的 LT_INIT"
+			fail_item "生成的 configure 仍含未展开的 LT_INIT$(probe_reason "$log")"
 			rm -rf "$tmp"
 			return 1
 		fi
@@ -159,6 +222,10 @@ check_health() {
 	for macro in libtool.m4 ltoptions.m4 ltsugar.m4 ltversion.m4 lt~obsolete.m4; do
 		require_aclocal_macro "$macro" || true
 	done
+
+	if [ -f "$(aclocal_dir)/libtool.m4" ] && ! grep -q 'LT_INIT' "$(aclocal_dir)/libtool.m4"; then
+		fail_item "staging_dir/host/share/aclocal/libtool.m4 已损坏或不含 LT_INIT"
+	fi
 
 	local tool
 	for tool in aclocal autoconf automake autoheader libtoolize libtool m4; do
