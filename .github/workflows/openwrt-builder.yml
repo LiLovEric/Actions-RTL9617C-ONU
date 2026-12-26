@@ -286,16 +286,23 @@ jobs:
         echo "FIRMWARE=$PWD" >> "$GITHUB_ENV"
         echo "status=success" >> "$GITHUB_OUTPUT"
 
+    - name: Check FIT and kernel boot safety
+      id: boot_safety
+      if: steps.organize.outputs.status == 'success' && !cancelled()
+      run: |
+        python3 "$GITHUB_WORKSPACE/scripts/check-fit-images.py" "${FIRMWARE}"
+        echo "status=success" >> "$GITHUB_OUTPUT"
+
     - name: Upload firmware directory
       uses: actions/upload-artifact@v5
-      if: steps.organize.outputs.status == 'success' && !cancelled()
+      if: steps.boot_safety.outputs.status == 'success' && !cancelled()
       with:
         name: RTL9617C_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE }}
 
     - name: Generate release tag
       id: tag
-      if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
+      if: steps.boot_safety.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
       env:
         REPO_BRANCH: ${{ steps.prepare.outputs.REPO_BRANCH }}
         SOURCE_ID: ${{ steps.prepare.outputs.SOURCE_ID }}

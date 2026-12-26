@@ -50,11 +50,13 @@ PT1500-H10 与 PT1500-H01 固件不能混刷。刷机前备份原厂光模块校
 
 | 路径 | 作用 |
 |---|---|
-| `configs/base.config` | 公共基准配置 |
-| `configs/plugins.config` | OpenClash / Honk / AdGuard Home Lite |
+| `configs/base.config` | 公共基准配置（含独立 initramfs / 1024K squashfs） |
+| `configs/plugins.config` | OpenClash / Honk / AdGuard Home Lite，以及 detached `vmlinux-btf` |
 | `configs/sources/*.config` | 按源码叠加的主题和平台差异 |
 | `configs/checks/` | defconfig 后的关键包清单 |
-| `scripts/install-plugins.sh` | feeds 前拉取插件 |
+| `packages/vmlinux-btf/` | 给尚未自带该包的源码提供 detached CO-RE BTF |
+| `scripts/install-plugins.sh` | feeds 前拉取插件；Honk 使用 OpenONU 的官方 daeuniverse 包，并补齐 separate_ramdisk / vmlinux-btf |
+| `scripts/check-fit-images.py` | 发布前检查 FIT 体积、kernel Image 16 MiB 上限和独立 initrd |
 | `scripts/` | 配置合并、机型解析、工具链指纹与缓存检查 |
 | `files/www/iptv.m3u8` | 打进固件的 IPTV 列表 |
 | `.github/actions/` | 编译环境、源码准备、工具链缓存 |

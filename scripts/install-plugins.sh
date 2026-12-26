@@ -10,6 +10,8 @@
 
 set -o pipefail
 
+BUILDER_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
 echo "=========================================="
 echo "拉取模板插件 (install-plugins.sh - RTL9617C ONU)"
 echo "=========================================="
@@ -21,6 +23,40 @@ for IMG_MK in target/linux/taurus/image/Makefile target/linux/rtl9617c/image/Mak
     echo "✅ 已修正 $IMG_MK 中的 conntrack-tools -> conntrack"
   fi
 done
+
+# lyq1996 / crysister taurus 目前 FEATURES 只有 ramdisk，Kconfig 不会选出
+# USES_SEPARATE_INITRAMFS。image/Makefile 已经用 fit ... with-initrd，
+# include/image-commands.mk 在 CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
+# 时会写入独立 initrd 节点。把 ramdisk 换成 separate_ramdisk 即可，
+# 不必改 image/Makefile。OpenONU rtl9617c 已经是 separate_ramdisk。
+for TMK in target/linux/taurus/Makefile target/linux/rtl9617c/Makefile; do
+  if [ -f "$TMK" ] && grep -q '^FEATURES:=' "$TMK"; then
+    if grep -q 'separate_ramdisk' "$TMK"; then
+      echo "✅ $TMK 已启用 separate_ramdisk"
+    elif grep -qw 'ramdisk' "$TMK"; then
+      sed -i 's/\bramdisk\b/separate_ramdisk/' "$TMK"
+      echo "✅ 已将 $TMK 的 ramdisk 改为 separate_ramdisk"
+    fi
+  fi
+done
+
+# 清掉旧模板残留，避免和 OpenONU Honk 包重名。
+rm -rf package/custom/honk package/custom/luci-app-honk package/custom/openwrt-honk
+
+# OpenONU 自带 package/kernel/vmlinux-btf；lyq1996 / crysister 没有。
+# 缺包时拷入本仓库的 Linux 6.18/7.4 兼容副本。
+if [ -f package/kernel/vmlinux-btf/Makefile ]; then
+  echo "✅ 上游已带 package/kernel/vmlinux-btf"
+else
+  if [ ! -f "$BUILDER_ROOT/packages/vmlinux-btf/Makefile" ]; then
+    echo "::error::缺少 packages/vmlinux-btf，无法为当前源码提供 detached BTF"
+    exit 1
+  fi
+  mkdir -p package/kernel
+  rm -rf package/kernel/vmlinux-btf
+  cp -a "$BUILDER_ROOT/packages/vmlinux-btf" package/kernel/vmlinux-btf
+  echo "✅ 已安装 packages/vmlinux-btf -> package/kernel/vmlinux-btf"
+fi
 
 PKG_DIR="package/custom"
 mkdir -p "$PKG_DIR"
@@ -51,48 +87,59 @@ ADD_HONK=true
 
 # ---------------------------------------------------------
 # Honk
-#   核心源码: https://github.com/daeuniverse/honk
-#   OpenWrt 包: https://github.com/kenzok8/openwrt-honk
-#     仓库根下有 honk/、luci-app-honk/，挪到 package/custom
-#     预编译 aarch64 核心从 GitHub Releases 下载，不在本机编 Rust
-#     Makefile 里的 CORE_COMMIT 钉住 daeuniverse/honk
+#   官方核心: OpenONU package/network/services/honk
+#     下载 daeuniverse/honk Releases 的 static musl aarch64 包
+#   LuCI: OpenONU luci-app-honk + luci-lib-daeuniverse
+#   OpenONU 用 in-tree 包；lyq1996 / crysister 从 OpenONU main
+#   sparse-checkout 同一套目录，保证三份源码版本一致。
+#   v2ray-geoip / v2ray-geosite 由官方 packages feed 的
+#   v2ray-geodata 提供，不再额外克隆第三方 geo 包。
 # ---------------------------------------------------------
-if [ "$ADD_HONK" = "true" ]; then
-  if clone https://github.com/kenzok8/openwrt-honk "$PKG_DIR/openwrt-honk" main; then
-    rm -rf "$PKG_DIR/honk" "$PKG_DIR/luci-app-honk"
-    mv "$PKG_DIR/openwrt-honk/honk" "$PKG_DIR/honk"
-    mv "$PKG_DIR/openwrt-honk/luci-app-honk" "$PKG_DIR/luci-app-honk"
-    rm -rf "$PKG_DIR/openwrt-honk"
-    if [ ! -f "$PKG_DIR/honk/Makefile" ] || [ ! -f "$PKG_DIR/luci-app-honk/Makefile" ]; then
-      echo "::error::honk 或 luci-app-honk 的 Makefile 不存在"
-      exit 1
-    fi
-    if ! grep -q 'daeuniverse/honk' "$PKG_DIR/honk/Makefile"; then
-      echo "::error::honk/Makefile 未指向 daeuniverse/honk，打包来源可能已变化"
-      exit 1
-    fi
-    echo "✅ 已就绪: honk + luci-app-honk（核心来自 daeuniverse/honk）"
+install_openonu_honk_packages() {
+  local honk_mk="package/network/services/honk/Makefile"
+  local luci_mk="package/luci-app-honk/Makefile"
+  local lib_mk="package/luci-lib-daeuniverse/Makefile"
+
+  if [ -f "$honk_mk" ] && [ -f "$luci_mk" ] && [ -f "$lib_mk" ]; then
+    echo "✅ 上游已带 OpenONU honk / luci-app-honk / luci-lib-daeuniverse"
   else
-    echo "::error::openwrt-honk 拉取失败"
-    exit 1
+    local tmp
+    tmp="$(mktemp -d)/OpenONU"
+    echo "--- sparse checkout OpenONU honk packages ---"
+    git clone --depth 1 --filter=blob:none --sparse --branch main \
+      https://github.com/OpenONU/OpenONU "$tmp"
+    git -C "$tmp" sparse-checkout set \
+      package/network/services/honk \
+      package/luci-app-honk \
+      package/luci-lib-daeuniverse
+    if [ ! -f "$tmp/package/network/services/honk/Makefile" ] \
+       || [ ! -f "$tmp/package/luci-app-honk/Makefile" ] \
+       || [ ! -f "$tmp/package/luci-lib-daeuniverse/Makefile" ]; then
+      echo "::error::OpenONU main 缺少 honk / luci-app-honk / luci-lib-daeuniverse"
+      rm -rf "$(dirname "$tmp")"
+      exit 1
+    fi
+    mkdir -p package/network/services
+    rm -rf package/network/services/honk package/luci-app-honk package/luci-lib-daeuniverse
+    cp -a "$tmp/package/network/services/honk" package/network/services/honk
+    cp -a "$tmp/package/luci-app-honk" package/luci-app-honk
+    cp -a "$tmp/package/luci-lib-daeuniverse" package/luci-lib-daeuniverse
+    rm -rf "$(dirname "$tmp")"
+    echo "✅ 已从 OpenONU main 安装 honk + luci-app-honk + luci-lib-daeuniverse"
   fi
 
-  # v2ray-geoip / v2ray-geosite（honk DEPENDS 需要）
-  # 官方 packages feed 通常已带 v2ray-geodata；这里再备一份，避免个别源码缺包。
-  if clone https://github.com/kenzok8/small "$PKG_DIR/small-tmp" master; then
-    if [ -d "$PKG_DIR/small-tmp/v2ray-geodata" ]; then
-      rm -rf "$PKG_DIR/v2ray-geodata"
-      mv "$PKG_DIR/small-tmp/v2ray-geodata" "$PKG_DIR/v2ray-geodata"
-      echo "✅ 已就绪: v2ray-geodata"
-    else
-      echo "::warning::small 里未找到 v2ray-geodata，请确认目录名"
-      ls "$PKG_DIR/small-tmp" | head -30
-    fi
-    rm -rf "$PKG_DIR/small-tmp"
-  else
-    echo "::error::kenzok8/small 拉取失败（geo 数据）"
+  if ! grep -q 'daeuniverse/honk/releases' package/network/services/honk/Makefile; then
+    echo "::error::honk/Makefile 未指向 daeuniverse/honk Releases"
     exit 1
   fi
+  if ! grep -q 'luci-lib-daeuniverse' package/luci-app-honk/Makefile; then
+    echo "::error::luci-app-honk 未依赖 luci-lib-daeuniverse"
+    exit 1
+  fi
+}
+
+if [ "$ADD_HONK" = "true" ]; then
+  install_openonu_honk_packages
 fi
 
 # ---------------------------------------------------------
@@ -143,8 +190,9 @@ fi
 # 校验
 # ---------------------------------------------------------
 if [ "$ADD_HONK" = "true" ]; then
-  [ -f "$PKG_DIR/honk/Makefile" ] || { echo "::error::honk 未拉到"; exit 1; }
-  [ -f "$PKG_DIR/luci-app-honk/Makefile" ] || { echo "::error::luci-app-honk 未拉到"; exit 1; }
+  [ -f package/network/services/honk/Makefile ] || { echo "::error::honk 未就绪"; exit 1; }
+  [ -f package/luci-app-honk/Makefile ] || { echo "::error::luci-app-honk 未就绪"; exit 1; }
+  [ -f package/luci-lib-daeuniverse/Makefile ] || { echo "::error::luci-lib-daeuniverse 未就绪"; exit 1; }
 fi
 if [ "$ADD_OPENCLASH" = "true" ] && [ ! -f "$PKG_DIR/luci-app-openclash/Makefile" ]; then
   echo "::error::luci-app-openclash 未拉到"

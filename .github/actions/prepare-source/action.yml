@@ -111,6 +111,14 @@ runs:
         if [ "$SOURCE_ID" = "openonu" ] && [ -f feeds/packages/lang/rust/Makefile ]; then
           sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
         fi
+        if ! find feeds package -path '*/v2ray-geodata/Makefile' | grep -q .; then
+          echo "::error::未找到 v2ray-geodata，honk 需要 v2ray-geoip / v2ray-geosite"
+          exit 1
+        fi
+        if [ -d package/custom/v2ray-geodata ]; then
+          rm -rf package/custom/v2ray-geodata
+          echo "已去掉 package/custom/v2ray-geodata，避免与 feeds 重名"
+        fi
         ./scripts/feeds install -a
         if [ -d feeds/rtl9617c ]; then
           ./scripts/feeds install -a -f -p rtl9617c
@@ -288,6 +296,46 @@ runs:
 
         echo "--- 工具链参数 ---"
         grep -E "^CONFIG_(GCC_VERSION|BINUTILS_VERSION|LIBC|TARGET_SUFFIX|ARCH|CPU_TYPE)=" .config || true
+
+        echo "--- RTL9617C 启动窗口与 Honk CO-RE ---"
+        for sym in \
+          CONFIG_TARGET_ROOTFS_INITRAMFS \
+          CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE \
+          CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ \
+          CONFIG_TARGET_ROOTFS_SQUASHFS \
+          CONFIG_PACKAGE_vmlinux-btf \
+          CONFIG_PACKAGE_honk \
+          CONFIG_PACKAGE_luci-app-honk \
+          CONFIG_PACKAGE_luci-lib-daeuniverse \
+          CONFIG_KERNEL_BPF_EVENTS \
+          CONFIG_KERNEL_KPROBES \
+          CONFIG_KERNEL_CGROUP_BPF \
+          CONFIG_KERNEL_XDP_SOCKETS
+        do
+          if ! grep -q "^${sym}=y" .config; then
+            echo "::error::defconfig 之后缺少 ${sym}=y"
+            grep -n "${sym}" .config || true
+            exit 1
+          fi
+        done
+        if ! grep -q "^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024" .config; then
+          echo "::error::defconfig 之后 squashfs 块大小不是 1024 KiB"
+          grep -n "SQUASHFS_BLOCK_SIZE" .config || true
+          exit 1
+        fi
+        for sym in KERNEL_DEBUG_INFO KERNEL_DEBUG_INFO_BTF KERNEL_DEBUG_INFO_BTF_MODULES; do
+          if grep -q "^CONFIG_${sym}=y" .config; then
+            echo "::error::defconfig 之后仍启用 CONFIG_${sym}，uncompressed kernel Image 会超过 16 MiB"
+            exit 1
+          fi
+        done
+        for sym in PACKAGE_dae PACKAGE_luci-app-dae; do
+          if grep -q "^CONFIG_${sym}=y" .config || grep -q "^CONFIG_${sym}=m" .config; then
+            echo "::error::defconfig 之后仍启用 CONFIG_${sym}"
+            exit 1
+          fi
+        done
+        echo "已确认 separate initramfs / XZ / 1024K squashfs / vmlinux-btf / Honk，且 in-kernel BTF 与 dae 关闭"
 
     - name: Check required packages
       shell: bash
