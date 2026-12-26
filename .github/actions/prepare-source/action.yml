@@ -111,11 +111,13 @@ runs:
         if [ "$SOURCE_ID" = "openonu" ] && [ -f feeds/packages/lang/rust/Makefile ]; then
           sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' feeds/packages/lang/rust/Makefile
         fi
-        if find feeds -path '*/v2ray-geodata/Makefile' | grep -q .; then
-          if [ -d package/custom/v2ray-geodata ]; then
-            rm -rf package/custom/v2ray-geodata
-            echo "feeds 已提供 v2ray-geodata，已去掉 package/custom 副本以免重名"
-          fi
+        if ! find feeds package -path '*/v2ray-geodata/Makefile' | grep -q .; then
+          echo "::error::未找到 v2ray-geodata，honk 需要 v2ray-geoip / v2ray-geosite"
+          exit 1
+        fi
+        if [ -d package/custom/v2ray-geodata ]; then
+          rm -rf package/custom/v2ray-geodata
+          echo "已去掉 package/custom/v2ray-geodata，避免与 feeds 重名"
         fi
         ./scripts/feeds install -a
         if [ -d feeds/rtl9617c ]; then
@@ -302,6 +304,9 @@ runs:
           CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ \
           CONFIG_TARGET_ROOTFS_SQUASHFS \
           CONFIG_PACKAGE_vmlinux-btf \
+          CONFIG_PACKAGE_honk \
+          CONFIG_PACKAGE_luci-app-honk \
+          CONFIG_PACKAGE_luci-lib-daeuniverse \
           CONFIG_KERNEL_BPF_EVENTS \
           CONFIG_KERNEL_KPROBES \
           CONFIG_KERNEL_CGROUP_BPF \
@@ -324,7 +329,13 @@ runs:
             exit 1
           fi
         done
-        echo "已确认 separate initramfs / XZ / 1024K squashfs / vmlinux-btf，且 in-kernel BTF 关闭"
+        for sym in PACKAGE_dae PACKAGE_luci-app-dae; do
+          if grep -q "^CONFIG_${sym}=y" .config || grep -q "^CONFIG_${sym}=m" .config; then
+            echo "::error::defconfig 之后仍启用 CONFIG_${sym}"
+            exit 1
+          fi
+        done
+        echo "已确认 separate initramfs / XZ / 1024K squashfs / vmlinux-btf / Honk，且 in-kernel BTF 与 dae 关闭"
 
     - name: Check required packages
       shell: bash

@@ -153,7 +153,7 @@ fi
 rm -rf "$fake"
 
 note "unified plugin template"
-for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
+for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk luci-lib-daeuniverse; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" configs/plugins.config || bad "plugins.config missing $pkg"
 done
 grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" configs/plugins.config || bad "plugins.config missing detached vmlinux-btf for honk"
@@ -183,12 +183,20 @@ if grep -q "ADD_TEMPLATE_PLUGINS" scripts/install-plugins.sh scripts/resolve-bui
      .github/workflows/openwrt-builder.yml .github/actions/prepare-source/action.yml; then
   bad "plugin integration is still gated per source"
 fi
-grep -q "kenzok8/openwrt-honk" scripts/install-plugins.sh || bad "install-plugins.sh missing kenzok8/openwrt-honk"
+if grep -q "kenzok8/openwrt-honk" scripts/install-plugins.sh configs/plugins.config README.md \
+     configs/sources/openonu.config .github/actions/prepare-source/action.yml; then
+  bad "kenzok8/openwrt-honk is still referenced"
+fi
+grep -q "OpenONU/OpenONU" scripts/install-plugins.sh || bad "install-plugins.sh does not fetch OpenONU honk packages"
+grep -q "luci-lib-daeuniverse" scripts/install-plugins.sh || bad "install-plugins.sh missing luci-lib-daeuniverse"
 grep -q "separate_ramdisk" scripts/install-plugins.sh || bad "install-plugins.sh does not enable taurus separate_ramdisk"
 grep -q "packages/vmlinux-btf" scripts/install-plugins.sh || bad "install-plugins.sh does not install detached vmlinux-btf"
-grep -q "package/network/services/honk" scripts/install-plugins.sh || bad "install-plugins.sh does not drop OpenONU in-tree honk duplicates"
-grep -q "v2ray-geodata" .github/actions/prepare-source/action.yml || bad "prepare-source does not drop duplicate v2ray-geodata"
+grep -q "package/network/services/honk" scripts/install-plugins.sh || bad "install-plugins.sh does not install OpenONU honk"
+grep -q "v2ray-geodata" .github/actions/prepare-source/action.yml || bad "prepare-source does not require feeds v2ray-geodata"
 grep -q "daeuniverse/honk" scripts/install-plugins.sh || bad "install-plugins.sh missing daeuniverse/honk"
+if grep -q "已移除上游 in-tree package/network/services/honk" scripts/install-plugins.sh; then
+  bad "install-plugins.sh still deletes OpenONU in-tree honk"
+fi
 grep -q "vernesong/OpenClash" scripts/install-plugins.sh || bad "install-plugins.sh missing OpenClash"
 grep -q "luci-app-adguardhome-lite" scripts/install-plugins.sh || bad "install-plugins.sh missing AdGuard Home Lite"
 grep -q "configs/plugins.config" .github/actions/prepare-source/action.yml || bad "prepare-source does not merge plugins.config"
@@ -233,6 +241,7 @@ needed = {
     "luci-app-adguardhome-lite",
     "honk",
     "luci-app-honk",
+    "luci-lib-daeuniverse",
     "vmlinux-btf",
 }
 
@@ -271,7 +280,7 @@ for overlay in configs/sources/lyq1996.config configs/sources/crysister.config c
   cfg="$tmpdir/$(basename "$overlay")"
   cat configs/base.config > "$cfg"
   bash scripts/merge-config.sh "$cfg" configs/plugins.config "$overlay"
-  for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk; do
+  for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk luci-lib-daeuniverse; do
     grep -q "^CONFIG_PACKAGE_${pkg}=y" "$cfg" || bad "$(basename "$overlay") merge missing $pkg"
   done
   grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" "$cfg" || bad "$(basename "$overlay") merge missing vmlinux-btf"
@@ -287,7 +296,8 @@ openonu_cfg="$tmpdir/openonu-trim.config"
 cat configs/base.config > "$openonu_cfg"
 bash scripts/merge-config.sh "$openonu_cfg" configs/plugins.config configs/sources/openonu.config
 for pkg in luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
-           luci-app-openclash luci-app-adguardhome-lite luci-app-honk luci; do
+           luci-app-openclash luci-app-adguardhome-lite luci-app-honk \
+           luci-lib-daeuniverse luci; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" "$openonu_cfg" || bad "OpenONU merge missing kept package $pkg"
 done
 grep -q "^CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$openonu_cfg" || bad "OpenONU merge missing prebuilt Rust toolchain"
@@ -343,16 +353,21 @@ echo "  ok  OpenONU extra LuCI apps are disabled; hardware and template apps sta
 if [ "${VALIDATE_PLUGIN_SOURCES:-0}" = "1" ]; then
   note "plugin source layout"
   plugdir=$(mktemp -d)
-  git clone --depth 1 -b main https://github.com/kenzok8/openwrt-honk "$plugdir/openwrt-honk"
-  [ -f "$plugdir/openwrt-honk/honk/Makefile" ] || bad "openwrt-honk missing honk/Makefile"
-  [ -f "$plugdir/openwrt-honk/luci-app-honk/Makefile" ] || bad "openwrt-honk missing luci-app-honk/Makefile"
-  grep -q "daeuniverse/honk" "$plugdir/openwrt-honk/honk/Makefile" || bad "honk Makefile is not packaged from daeuniverse/honk"
+  git clone --depth 1 --filter=blob:none --sparse --branch main \
+    https://github.com/OpenONU/OpenONU "$plugdir/OpenONU"
+  git -C "$plugdir/OpenONU" sparse-checkout set \
+    package/network/services/honk package/luci-app-honk package/luci-lib-daeuniverse
+  [ -f "$plugdir/OpenONU/package/network/services/honk/Makefile" ] || bad "OpenONU missing honk/Makefile"
+  [ -f "$plugdir/OpenONU/package/luci-app-honk/Makefile" ] || bad "OpenONU missing luci-app-honk/Makefile"
+  [ -f "$plugdir/OpenONU/package/luci-lib-daeuniverse/Makefile" ] || bad "OpenONU missing luci-lib-daeuniverse/Makefile"
+  grep -q "daeuniverse/honk/releases" "$plugdir/OpenONU/package/network/services/honk/Makefile" \
+    || bad "OpenONU honk Makefile is not packaged from daeuniverse/honk Releases"
+  grep -q "luci-lib-daeuniverse" "$plugdir/OpenONU/package/luci-app-honk/Makefile" \
+    || bad "OpenONU luci-app-honk does not depend on luci-lib-daeuniverse"
   git clone --depth 1 -b master https://github.com/vernesong/OpenClash "$plugdir/OpenClash"
   [ -f "$plugdir/OpenClash/luci-app-openclash/Makefile" ] || bad "OpenClash missing luci-app-openclash/Makefile"
   git clone --depth 1 -b main https://github.com/Ozero-top/luci-app-adguardhome-lite "$plugdir/agh"
   [ -f "$plugdir/agh/src/luci-app-adguardhome-lite/Makefile" ] || bad "AdGuard Home Lite layout changed"
-  git clone --depth 1 -b master https://github.com/kenzok8/small "$plugdir/small"
-  [ -f "$plugdir/small/v2ray-geodata/Makefile" ] || bad "kenzok8/small missing v2ray-geodata"
   echo "  ok  plugin source trees still match install-plugins.sh"
   rm -rf "$plugdir"
 fi
