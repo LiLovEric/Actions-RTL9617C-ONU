@@ -7,11 +7,6 @@ luci-app-rtl9617c-pe
 luci
 luci-app-openclash
 luci-app-adguardhome-lite
-honk
-luci-app-honk
-luci-lib-daeuniverse
-vmlinux-btf
-kmod-xdp-sockets-diag
 kmod-nf-flow
 kmod-nft-offload
 kmod-tcp-bbr
@@ -19,5 +14,9 @@ kmod-tcp-bbr
 !tailscale
 !dae
 !luci-app-dae
+!honk
+!luci-app-honk
+!luci-lib-daeuniverse
+!vmlinux-btf
 !v2ray-geoip
 !v2ray-geosite

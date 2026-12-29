@@ -3,14 +3,12 @@
 # install-plugins.sh — 在 feeds update 之前运行，cwd = openwrt 根目录
 #
 # 三份源码共用这一份脚本，拉取同一套模板插件：
-#   OpenClash / AdGuard Home Lite / Honk
+#   OpenClash / AdGuard Home Lite
 #
 # 开关集中在下面，改 true/false 即可。不要按源码分支跳过。
 #
 
 set -o pipefail
-
-BUILDER_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "=========================================="
 echo "拉取模板插件 (install-plugins.sh - RTL9617C ONU)"
@@ -40,24 +38,6 @@ for TMK in target/linux/taurus/Makefile target/linux/rtl9617c/Makefile; do
   fi
 done
 
-# 清掉旧模板残留，避免和 OpenONU Honk 包重名。
-rm -rf package/custom/honk package/custom/luci-app-honk package/custom/openwrt-honk
-
-# OpenONU 自带 package/kernel/vmlinux-btf；lyq1996 / crysister 没有。
-# 缺包时拷入本仓库的 Linux 6.18/7.4 兼容副本。
-if [ -f package/kernel/vmlinux-btf/Makefile ]; then
-  echo "✅ 上游已带 package/kernel/vmlinux-btf"
-else
-  if [ ! -f "$BUILDER_ROOT/packages/vmlinux-btf/Makefile" ]; then
-    echo "::error::缺少 packages/vmlinux-btf，无法为当前源码提供 detached BTF"
-    exit 1
-  fi
-  mkdir -p package/kernel
-  rm -rf package/kernel/vmlinux-btf
-  cp -a "$BUILDER_ROOT/packages/vmlinux-btf" package/kernel/vmlinux-btf
-  echo "✅ 已安装 packages/vmlinux-btf -> package/kernel/vmlinux-btf"
-fi
-
 PKG_DIR="package/custom"
 mkdir -p "$PKG_DIR"
 
@@ -83,92 +63,6 @@ clone() {  # clone <url> <dir> [branch]
 # ---------------------------------------------------------
 ADD_OPENCLASH=true
 ADD_ADGUARDHOME_LITE=true
-ADD_HONK=true
-
-# ---------------------------------------------------------
-# Honk
-#   官方核心: OpenONU package/network/services/honk
-#     下载 daeuniverse/honk Releases 的 static musl aarch64 包
-#   LuCI: OpenONU luci-app-honk + luci-lib-daeuniverse
-#   OpenONU 用 in-tree 包；lyq1996 / crysister 从 OpenONU main
-#   sparse-checkout 同一套目录，保证三份源码版本一致。
-#   预置 v2ray-geoip / v2ray-geosite 不打进固件；需要时再在线更新。
-# ---------------------------------------------------------
-strip_honk_prebuilt_geo() {
-  local honk_mk="package/network/services/honk/Makefile"
-
-  if [ ! -f "$honk_mk" ]; then
-    echo "::error::honk/Makefile 不存在，无法去掉预置 geo 数据库"
-    exit 1
-  fi
-
-  # 去掉对预置 geo 包的依赖，避免 squashfs 再装 v2ray-geoip / v2ray-geosite。
-  sed -i -E 's/[[:space:]]*\+v2ray-geoip//g; s/[[:space:]]*\+v2ray-geosite//g' "$honk_mk"
-  # 去掉指向 v2ray geo 数据的悬空符号链接；保留 /usr/share/honk 供运行时下载。
-  sed -i -E '/\$\(LN\)[[:space:]]+\.\.\/v2ray\/geoip\.dat/d; /\$\(LN\)[[:space:]]+\.\.\/v2ray\/geosite\.dat/d' "$honk_mk"
-
-  if grep -qE '\+v2ray-geoip|\+v2ray-geosite' "$honk_mk"; then
-    echo "::error::honk/Makefile 仍依赖 v2ray-geoip / v2ray-geosite"
-    exit 1
-  fi
-  if grep -qE 'usr/share/honk/geo(ip|site)\.dat' "$honk_mk"; then
-    echo "::error::honk/Makefile 仍安装 geoip.dat / geosite.dat 符号链接"
-    exit 1
-  fi
-  if ! grep -q '$(INSTALL_DIR) $(1)/usr/share/honk' "$honk_mk"; then
-    echo "::error::honk/Makefile 缺少 /usr/share/honk 目录安装"
-    exit 1
-  fi
-  echo "✅ 已从 honk 去掉预置 v2ray-geoip / v2ray-geosite"
-}
-
-install_openonu_honk_packages() {
-  local honk_mk="package/network/services/honk/Makefile"
-  local luci_mk="package/luci-app-honk/Makefile"
-  local lib_mk="package/luci-lib-daeuniverse/Makefile"
-
-  if [ -f "$honk_mk" ] && [ -f "$luci_mk" ] && [ -f "$lib_mk" ]; then
-    echo "✅ 上游已带 OpenONU honk / luci-app-honk / luci-lib-daeuniverse"
-  else
-    local tmp
-    tmp="$(mktemp -d)/OpenONU"
-    echo "--- sparse checkout OpenONU honk packages ---"
-    git clone --depth 1 --filter=blob:none --sparse --branch main \
-      https://github.com/OpenONU/OpenONU "$tmp"
-    git -C "$tmp" sparse-checkout set \
-      package/network/services/honk \
-      package/luci-app-honk \
-      package/luci-lib-daeuniverse
-    if [ ! -f "$tmp/package/network/services/honk/Makefile" ] \
-       || [ ! -f "$tmp/package/luci-app-honk/Makefile" ] \
-       || [ ! -f "$tmp/package/luci-lib-daeuniverse/Makefile" ]; then
-      echo "::error::OpenONU main 缺少 honk / luci-app-honk / luci-lib-daeuniverse"
-      rm -rf "$(dirname "$tmp")"
-      exit 1
-    fi
-    mkdir -p package/network/services
-    rm -rf package/network/services/honk package/luci-app-honk package/luci-lib-daeuniverse
-    cp -a "$tmp/package/network/services/honk" package/network/services/honk
-    cp -a "$tmp/package/luci-app-honk" package/luci-app-honk
-    cp -a "$tmp/package/luci-lib-daeuniverse" package/luci-lib-daeuniverse
-    rm -rf "$(dirname "$tmp")"
-    echo "✅ 已从 OpenONU main 安装 honk + luci-app-honk + luci-lib-daeuniverse"
-  fi
-
-  if ! grep -q 'daeuniverse/honk/releases' package/network/services/honk/Makefile; then
-    echo "::error::honk/Makefile 未指向 daeuniverse/honk Releases"
-    exit 1
-  fi
-  if ! grep -q 'luci-lib-daeuniverse' package/luci-app-honk/Makefile; then
-    echo "::error::luci-app-honk 未依赖 luci-lib-daeuniverse"
-    exit 1
-  fi
-}
-
-if [ "$ADD_HONK" = "true" ]; then
-  install_openonu_honk_packages
-  strip_honk_prebuilt_geo
-fi
 
 # ---------------------------------------------------------
 # OpenClash（vernesong/OpenClash）
@@ -264,15 +158,6 @@ fi
 # ---------------------------------------------------------
 # 校验
 # ---------------------------------------------------------
-if [ "$ADD_HONK" = "true" ]; then
-  [ -f package/network/services/honk/Makefile ] || { echo "::error::honk 未就绪"; exit 1; }
-  [ -f package/luci-app-honk/Makefile ] || { echo "::error::luci-app-honk 未就绪"; exit 1; }
-  [ -f package/luci-lib-daeuniverse/Makefile ] || { echo "::error::luci-lib-daeuniverse 未就绪"; exit 1; }
-  if grep -qE '\+v2ray-geoip|\+v2ray-geosite' package/network/services/honk/Makefile; then
-    echo "::error::honk 仍依赖预置 v2ray-geoip / v2ray-geosite"
-    exit 1
-  fi
-fi
 if [ "$ADD_OPENCLASH" = "true" ]; then
   [ -f "$PKG_DIR/luci-app-openclash/Makefile" ] || { echo "::error::luci-app-openclash 未拉到"; exit 1; }
   if find "$PKG_DIR/luci-app-openclash/root/etc/openclash" -maxdepth 1 -type f \( \

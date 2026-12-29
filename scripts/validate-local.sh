@@ -153,19 +153,25 @@ fi
 rm -rf "$fake"
 
 note "unified plugin template"
-for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk luci-lib-daeuniverse; do
+for pkg in luci-app-openclash luci-app-adguardhome-lite; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" configs/plugins.config || bad "plugins.config missing $pkg"
 done
-grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" configs/plugins.config || bad "plugins.config missing detached vmlinux-btf for honk"
+for pkg in honk luci-app-honk luci-lib-daeuniverse vmlinux-btf dae luci-app-dae; do
+  if grep -q "^CONFIG_PACKAGE_${pkg}=y" configs/plugins.config configs/base.config configs/sources/*.config; then
+    bad "$pkg is still enabled in the shared firmware configs"
+  fi
+done
 grep -q "^# CONFIG_KERNEL_DEBUG_INFO is not set" configs/plugins.config || bad "plugins.config does not disable in-kernel DEBUG_INFO"
 grep -q "^# CONFIG_KERNEL_DEBUG_INFO_BTF is not set" configs/plugins.config || bad "plugins.config does not disable in-kernel BTF"
 if grep -q "^CONFIG_KERNEL_DEBUG_INFO_BTF=y" configs/plugins.config; then
   bad "plugins.config still enables in-kernel BTF"
 fi
-for sym in KERNEL_BPF_EVENTS KERNEL_KPROBES KERNEL_KPROBE_EVENTS KERNEL_FTRACE KERNEL_CGROUPS KERNEL_CGROUP_BPF KERNEL_XDP_SOCKETS; do
-  grep -q "^CONFIG_${sym}=y" configs/plugins.config || bad "plugins.config missing ${sym} for honk CO-RE"
-done
-grep -q "^CONFIG_PACKAGE_kmod-xdp-sockets-diag=y" configs/plugins.config || bad "plugins.config missing kmod-xdp-sockets-diag"
+if grep -qE '^CONFIG_KERNEL_(BPF_EVENTS|KPROBES|KPROBE_EVENTS|FTRACE|CGROUP_BPF|XDP_SOCKETS)=y' configs/plugins.config; then
+  bad "plugins.config still enables Honk CO-RE kernel options"
+fi
+if grep -qE '^CONFIG_PACKAGE_(kmod-sched-bpf|kmod-veth|kmod-xdp-sockets-diag|kmod-nft-queue|kmod-nfnetlink-queue)=' configs/plugins.config; then
+  bad "plugins.config still enables Honk runtime kmods"
+fi
 grep -q "^CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y" configs/base.config || bad "base.config missing separate initramfs"
 grep -q "^CONFIG_TARGET_INITRAMFS_COMPRESSION_XZ=y" configs/base.config || bad "base.config missing XZ initramfs"
 grep -q "^CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024" configs/base.config || bad "base.config missing 1024 KiB squashfs"
@@ -177,15 +183,12 @@ fi
 if grep -q "^CONFIG_PACKAGE_v2ray-geosite=y" configs/base.config configs/plugins.config; then
   bad "v2ray-geosite is still enabled in the shared firmware configs"
 fi
-grep -q "^# CONFIG_PACKAGE_v2ray-geoip is not set" configs/plugins.config || bad "plugins.config does not disable v2ray-geoip"
-grep -q "^# CONFIG_PACKAGE_v2ray-geosite is not set" configs/plugins.config || bad "plugins.config does not disable v2ray-geosite"
 if grep -q "CONFIG_TARGET_ROOTFS_INITRAMFS" configs/sources/openonu.config; then
   bad "openonu.config still carries shared initramfs settings"
 fi
 for overlay in configs/sources/lyq1996.config configs/sources/crysister.config configs/sources/openonu.config; do
-  if grep -q "CONFIG_PACKAGE_luci-app-openclash" "$overlay" \
-     || grep -q "CONFIG_PACKAGE_honk" "$overlay" \
-     || grep -q "CONFIG_PACKAGE_luci-app-adguardhome-lite" "$overlay"; then
+  if grep -q "CONFIG_PACKAGE_luci-app-openclash=y" "$overlay" \
+     || grep -q "CONFIG_PACKAGE_luci-app-adguardhome-lite=y" "$overlay"; then
     bad "$overlay should not carry the shared plugin set"
   fi
 done
@@ -193,26 +196,24 @@ if grep -q "ADD_TEMPLATE_PLUGINS" scripts/install-plugins.sh scripts/resolve-bui
      .github/workflows/openwrt-builder.yml .github/actions/prepare-source/action.yml; then
   bad "plugin integration is still gated per source"
 fi
-if grep -q "kenzok8/openwrt-honk" scripts/install-plugins.sh configs/plugins.config README.md \
-     configs/sources/openonu.config .github/actions/prepare-source/action.yml; then
-  bad "kenzok8/openwrt-honk is still referenced"
+if grep -RInE 'honk|doona|daeuniverse|luci-app-honk|luci-lib-daeuniverse|openwrt-honk|vmlinux-btf' \
+     scripts/install-plugins.sh configs/plugins.config README.md \
+     .github/actions/prepare-source/action.yml .github/actions/build-env/action.yml \
+     >/tmp/honk-remnants.txt 2>/dev/null; then
+  # Disable lines may still name the packages so defconfig cannot revive them.
+  if grep -vE 'CONFIG_PACKAGE_(honk|luci-app-honk|luci-lib-daeuniverse|vmlinux-btf)|PACKAGE_(honk|luci-app-honk|luci-lib-daeuniverse|vmlinux-btf)|dae / honk' /tmp/honk-remnants.txt | grep -q .; then
+    bad "Honk / daeuniverse remnants remain outside package disable lines"
+    cat /tmp/honk-remnants.txt
+  fi
 fi
-grep -q "OpenONU/OpenONU" scripts/install-plugins.sh || bad "install-plugins.sh does not fetch OpenONU honk packages"
-grep -q "luci-lib-daeuniverse" scripts/install-plugins.sh || bad "install-plugins.sh missing luci-lib-daeuniverse"
+if grep -qE "strip_honk_prebuilt_geo|install_openonu_honk_packages|ADD_HONK" scripts/install-plugins.sh; then
+  bad "install-plugins.sh still installs or strips Honk"
+fi
+if [ -d packages/vmlinux-btf ]; then
+  bad "packages/vmlinux-btf should be removed with Honk"
+fi
 grep -q "separate_ramdisk" scripts/install-plugins.sh || bad "install-plugins.sh does not enable taurus separate_ramdisk"
-grep -q "packages/vmlinux-btf" scripts/install-plugins.sh || bad "install-plugins.sh does not install detached vmlinux-btf"
-grep -q "package/network/services/honk" scripts/install-plugins.sh || bad "install-plugins.sh does not install OpenONU honk"
-grep -q "strip_honk_prebuilt_geo" scripts/install-plugins.sh || bad "install-plugins.sh does not strip Honk prebuilt geo databases"
 grep -q "strip_openclash_prebuilt_geo" scripts/install-plugins.sh || bad "install-plugins.sh does not strip OpenClash prebuilt geo databases"
-grep -q 'usr/share/honk' scripts/install-plugins.sh || bad "install-plugins.sh does not keep /usr/share/honk after stripping geo symlinks"
-if grep -q "v2ray-geodata" .github/actions/prepare-source/action.yml \
-   && grep -q "honk 需要 v2ray-geoip / v2ray-geosite" .github/actions/prepare-source/action.yml; then
-  bad "prepare-source still requires feeds v2ray-geodata for honk"
-fi
-grep -q "daeuniverse/honk" scripts/install-plugins.sh || bad "install-plugins.sh missing daeuniverse/honk"
-if grep -q "已移除上游 in-tree package/network/services/honk" scripts/install-plugins.sh; then
-  bad "install-plugins.sh still deletes OpenONU in-tree honk"
-fi
 grep -q "vernesong/OpenClash" scripts/install-plugins.sh || bad "install-plugins.sh missing OpenClash"
 grep -q "luci-app-adguardhome-lite" scripts/install-plugins.sh || bad "install-plugins.sh missing AdGuard Home Lite"
 grep -q "configs/plugins.config" .github/actions/prepare-source/action.yml || bad "prepare-source does not merge plugins.config"
@@ -255,14 +256,18 @@ import pathlib, sys
 needed = {
     "luci-app-openclash",
     "luci-app-adguardhome-lite",
-    "honk",
-    "luci-app-honk",
-    "luci-lib-daeuniverse",
-    "vmlinux-btf",
 }
 banned_geo = {
     "v2ray-geoip",
     "v2ray-geosite",
+}
+banned_honk = {
+    "honk",
+    "luci-app-honk",
+    "luci-lib-daeuniverse",
+    "vmlinux-btf",
+    "dae",
+    "luci-app-dae",
 }
 
 def load(path):
@@ -290,8 +295,15 @@ if geo_missing or geo_required:
         f"configs/checks/base.txt geo mismatch missing_bans={sorted(geo_missing)} still_required={sorted(geo_required)}\n"
     )
     sys.exit(1)
+honk_missing = banned_honk - base_banned
+honk_required = banned_honk & base_pkgs
+if honk_missing or honk_required:
+    sys.stderr.write(
+        f"configs/checks/base.txt honk mismatch missing_bans={sorted(honk_missing)} still_required={sorted(honk_required)}\n"
+    )
+    sys.exit(1)
 print(f"  ok  configs/checks/base.txt requires {sorted(needed)}")
-print(f"  ok  configs/checks/base.txt bans {sorted(banned_geo)}")
+print(f"  ok  configs/checks/base.txt bans {sorted(banned_geo | banned_honk)}")
 
 for source in ("lyq1996", "crysister", "openonu"):
     pkgs, banned = load(f"configs/checks/{source}.txt")
@@ -308,10 +320,14 @@ for overlay in configs/sources/lyq1996.config configs/sources/crysister.config c
   cfg="$tmpdir/$(basename "$overlay")"
   cat configs/base.config > "$cfg"
   bash scripts/merge-config.sh "$cfg" configs/plugins.config "$overlay"
-  for pkg in luci-app-openclash luci-app-adguardhome-lite honk luci-app-honk luci-lib-daeuniverse; do
+  for pkg in luci-app-openclash luci-app-adguardhome-lite; do
     grep -q "^CONFIG_PACKAGE_${pkg}=y" "$cfg" || bad "$(basename "$overlay") merge missing $pkg"
   done
-  grep -q "^CONFIG_PACKAGE_vmlinux-btf=y" "$cfg" || bad "$(basename "$overlay") merge missing vmlinux-btf"
+  for pkg in honk luci-app-honk luci-lib-daeuniverse vmlinux-btf dae luci-app-dae; do
+    if grep -q "^CONFIG_PACKAGE_${pkg}=y" "$cfg" || grep -q "^CONFIG_PACKAGE_${pkg}=m" "$cfg"; then
+      bad "$(basename "$overlay") merge still enables $pkg"
+    fi
+  done
   grep -q "^# CONFIG_PACKAGE_v2ray-geoip is not set" "$cfg" || bad "$(basename "$overlay") merge did not disable v2ray-geoip"
   grep -q "^# CONFIG_PACKAGE_v2ray-geosite is not set" "$cfg" || bad "$(basename "$overlay") merge did not disable v2ray-geosite"
   if grep -q "^CONFIG_PACKAGE_v2ray-geoip=y" "$cfg" || grep -q "^CONFIG_PACKAGE_v2ray-geosite=y" "$cfg"; then
@@ -329,8 +345,7 @@ openonu_cfg="$tmpdir/openonu-trim.config"
 cat configs/base.config > "$openonu_cfg"
 bash scripts/merge-config.sh "$openonu_cfg" configs/plugins.config configs/sources/openonu.config
 for pkg in luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
-           luci-app-openclash luci-app-adguardhome-lite luci-app-honk \
-           luci-lib-daeuniverse luci; do
+           luci-app-openclash luci-app-adguardhome-lite luci; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" "$openonu_cfg" || bad "OpenONU merge missing kept package $pkg"
 done
 grep -q "^CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$openonu_cfg" || bad "OpenONU merge missing prebuilt Rust toolchain"
@@ -386,52 +401,24 @@ echo "  ok  OpenONU extra LuCI apps are disabled; hardware and template apps sta
 if [ "${VALIDATE_PLUGIN_SOURCES:-0}" = "1" ]; then
   note "plugin source layout"
   plugdir=$(mktemp -d)
-  git clone --depth 1 --filter=blob:none --sparse --branch main \
-    https://github.com/OpenONU/OpenONU "$plugdir/OpenONU"
-  git -C "$plugdir/OpenONU" sparse-checkout set \
-    package/network/services/honk package/luci-app-honk package/luci-lib-daeuniverse
-  [ -f "$plugdir/OpenONU/package/network/services/honk/Makefile" ] || bad "OpenONU missing honk/Makefile"
-  [ -f "$plugdir/OpenONU/package/luci-app-honk/Makefile" ] || bad "OpenONU missing luci-app-honk/Makefile"
-  [ -f "$plugdir/OpenONU/package/luci-lib-daeuniverse/Makefile" ] || bad "OpenONU missing luci-lib-daeuniverse/Makefile"
-  grep -q "daeuniverse/honk/releases" "$plugdir/OpenONU/package/network/services/honk/Makefile" \
-    || bad "OpenONU honk Makefile is not packaged from daeuniverse/honk Releases"
-  grep -q "luci-lib-daeuniverse" "$plugdir/OpenONU/package/luci-app-honk/Makefile" \
-    || bad "OpenONU luci-app-honk does not depend on luci-lib-daeuniverse"
   git clone --depth 1 -b master https://github.com/vernesong/OpenClash "$plugdir/OpenClash"
   [ -f "$plugdir/OpenClash/luci-app-openclash/Makefile" ] || bad "OpenClash missing luci-app-openclash/Makefile"
   git clone --depth 1 -b main https://github.com/Ozero-top/luci-app-adguardhome-lite "$plugdir/agh"
   [ -f "$plugdir/agh/src/luci-app-adguardhome-lite/Makefile" ] || bad "AdGuard Home Lite layout changed"
 
-  # Run the real installer against an OpenONU-like tree (in-tree honk) and a
-  # lyq1996/crysister-like tree (sparse-checkout honk) to prove geo stripping.
-  run_plugin_strip_case() {
-    local label="$1" seed_honk="$2"
-    local tree="$plugdir/tree-$label"
-    mkdir -p "$tree/package/network/services" "$tree/target/linux/taurus/image"
-    if [ "$seed_honk" = "1" ]; then
-      cp -a "$plugdir/OpenONU/package/network/services/honk" "$tree/package/network/services/honk"
-      cp -a "$plugdir/OpenONU/package/luci-app-honk" "$tree/package/luci-app-honk"
-      cp -a "$plugdir/OpenONU/package/luci-lib-daeuniverse" "$tree/package/luci-lib-daeuniverse"
-    fi
-    (
-      cd "$tree"
-      bash "$ROOT/scripts/install-plugins.sh"
-    ) || bad "install-plugins.sh failed on $label tree"
-    grep -qE '\+v2ray-geoip|\+v2ray-geosite' "$tree/package/network/services/honk/Makefile" \
-      && bad "$label honk Makefile still depends on v2ray geo packages"
-    grep -qE 'usr/share/honk/geo(ip|site)\.dat' "$tree/package/network/services/honk/Makefile" \
-      && bad "$label honk Makefile still installs geoip.dat / geosite.dat symlinks"
-    grep -q '$(INSTALL_DIR) $(1)/usr/share/honk' "$tree/package/network/services/honk/Makefile" \
-      || bad "$label honk Makefile lost /usr/share/honk"
-    if find "$tree/package/custom/luci-app-openclash/root/etc/openclash" -maxdepth 1 -type f \( \
-         -iname 'Geo*.dat' -o -iname '*.mmdb' -o -iname 'geoip.dat' -o -iname 'geosite.dat' \
-       \) | grep -q .; then
-      bad "$label OpenClash still ships prebuilt Geo databases"
-    fi
-    echo "  ok  $label install-plugins.sh strips Honk / OpenClash prebuilt Geo databases"
-  }
-  run_plugin_strip_case openonu 1
-  run_plugin_strip_case sparse 0
+  tree="$plugdir/tree"
+  mkdir -p "$tree/package/network/services" "$tree/target/linux/taurus/image"
+  (
+    cd "$tree"
+    bash "$ROOT/scripts/install-plugins.sh"
+  ) || bad "install-plugins.sh failed on plugin tree"
+  if find "$tree/package/custom/luci-app-openclash/root/etc/openclash" -maxdepth 1 -type f \( \
+       -iname 'Geo*.dat' -o -iname '*.mmdb' -o -iname 'geoip.dat' -o -iname 'geosite.dat' \
+     \) | grep -q .; then
+    bad "OpenClash still ships prebuilt Geo databases"
+  fi
+  [ -f "$tree/package/custom/luci-app-adguardhome-lite/Makefile" ] || bad "AdGuard Home Lite was not installed"
+  echo "  ok  install-plugins.sh strips OpenClash prebuilt Geo databases"
   echo "  ok  plugin source trees still match install-plugins.sh"
   rm -rf "$plugdir"
 fi
@@ -444,10 +431,7 @@ for f in \
   configs/checks/base.txt configs/checks/lyq1996.txt configs/checks/crysister.txt configs/checks/openonu.txt \
   scripts/install-plugins.sh scripts/resolve-build.sh scripts/merge-config.sh \
   scripts/toolchain-fingerprint.sh scripts/check-toolchain-cache.sh scripts/validate-local.sh \
-  scripts/check-fit-images.py packages/vmlinux-btf/Makefile \
-  packages/vmlinux-btf/src/Kbuild packages/vmlinux-btf/src/shadow_btf_core.c \
-  packages/vmlinux-btf/src/shadow_btf_modules.c packages/vmlinux-btf/src/shadow_btf_private.c \
-  packages/vmlinux-btf/files/build-btf.sh packages/vmlinux-btf/files/install-btf.sh \
+  scripts/check-fit-images.py \
   files/www/iptv.m3u8 \
   .github/workflows/openwrt-builder.yml \
   .github/workflows/toolchain-builder.yml \
@@ -509,7 +493,6 @@ for needle in (
     "configs/checks/base.txt",
     "CONFIG_KERNEL_RUST",
     "CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE",
-    "CONFIG_PACKAGE_vmlinux-btf",
     "PACKAGE_v2ray-geoip",
     "PACKAGE_v2ray-geosite",
 ):
@@ -582,8 +565,8 @@ if "steps.tc_reconcile.outputs.healthy" not in fw:
     errors.append("firmware cache save does not use the reconcile health result")
 if "u-boot-tools" not in pathlib.Path(".github/actions/build-env/action.yml").read_text():
     errors.append("build-env does not install u-boot-tools for dumpimage")
-if "dwarves" not in pathlib.Path(".github/actions/build-env/action.yml").read_text():
-    errors.append("build-env does not install dwarves/pahole for vmlinux-btf")
+if "pahole" in pathlib.Path(".github/actions/build-env/action.yml").read_text():
+    errors.append("build-env still checks pahole for detached vmlinux-btf")
 
 if errors:
     sys.stderr.write("\n".join(errors) + "\n")
