@@ -1,5 +1,6 @@
-# OpenONU/OpenONU keeps the OpenONU theme and drops extra LuCI apps.
-luci-theme-openonu
+# OpenONU/OpenONU uses the standard LuCI bootstrap theme and drops extra LuCI apps.
+luci-theme-bootstrap
+!luci-theme-openonu
 !luci-app-rtl9617c-iptv-v2
 !luci-app-rtl9617c-multiwan
 !luci-app-rtl9617c-status-temp
