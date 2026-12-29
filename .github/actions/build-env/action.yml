@@ -81,11 +81,6 @@ runs:
         echo "$CARGO_BIN_DIR" >> "$GITHUB_PATH"
         echo "✅ Rust 就绪: $(rustc --version) / $(cargo --version)"
         echo "✅ LLVM 就绪: $(clang --version | head -1)"
-        if ! command -v pahole >/dev/null 2>&1; then
-          echo "::error::dwarves 未提供 pahole，vmlinux-btf 无法生成 detached BTF"
-          exit 1
-        fi
-        echo "✅ pahole 就绪: $(pahole --version | head -1)"
         if ! command -v dumpimage >/dev/null 2>&1; then
           echo "::error::u-boot-tools 未提供 dumpimage，无法检查 FIT 镜像"
           exit 1
