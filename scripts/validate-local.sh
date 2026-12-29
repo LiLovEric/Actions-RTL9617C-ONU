@@ -345,9 +345,15 @@ openonu_cfg="$tmpdir/openonu-trim.config"
 cat configs/base.config > "$openonu_cfg"
 bash scripts/merge-config.sh "$openonu_cfg" configs/plugins.config configs/sources/openonu.config
 for pkg in luci-app-rtl9617c-pon luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 \
-           luci-app-openclash luci-app-adguardhome-lite luci; do
+           luci-app-openclash luci-app-adguardhome-lite luci luci-theme-bootstrap; do
   grep -q "^CONFIG_PACKAGE_${pkg}=y" "$openonu_cfg" || bad "OpenONU merge missing kept package $pkg"
 done
+if grep -q "^CONFIG_PACKAGE_luci-theme-openonu=y" configs/sources/openonu.config \
+   || grep -q "^CONFIG_PACKAGE_luci-theme-openonu=y" "$openonu_cfg"; then
+  bad "OpenONU still enables luci-theme-openonu"
+fi
+grep -q "^# CONFIG_PACKAGE_luci-theme-openonu is not set" configs/sources/openonu.config \
+  || bad "openonu.config does not disable luci-theme-openonu"
 grep -q "^CONFIG_RUST_TOOLCHAIN_PREBUILT=y" "$openonu_cfg" || bad "OpenONU merge missing prebuilt Rust toolchain"
 for sym in KERNEL_RUST BUILD_BINDGEN USE_CBINDGEN USE_CORROSION \
            RUST_TOOLCHAIN_NONE RUST_TOOLCHAIN_BUILD RUST_PREFER_DYNAMIC; do
@@ -396,7 +402,7 @@ if grep -q "^CONFIG_KERNEL_RUST=y" "$rust_probe"; then
 fi
 rm -rf "$tmpdir"
 echo "  ok  all three overlays inherit the shared plugin set"
-echo "  ok  OpenONU extra LuCI apps are disabled; hardware and template apps stay on"
+echo "  ok  OpenONU extra LuCI apps are disabled; bootstrap theme stays on; hardware and template apps stay on"
 
 if [ "${VALIDATE_PLUGIN_SOURCES:-0}" = "1" ]; then
   note "plugin source layout"
